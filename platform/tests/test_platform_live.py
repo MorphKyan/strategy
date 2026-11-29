@@ -14,7 +14,7 @@ from src.platform_core.live import LivePortfolio, PlanResult
 from src.platform_core.models import PortfolioState, TargetPortfolio, parse_date
 from src.platform_core.notify import resolve_channels, send_notification
 from src.platform_core.sim import SimPortfolio
-from src.platform_core.storage import SQLiteStore
+from src.platform_core.storage import InMemoryStore
 from src.platform_core.strategies.expected_shortfall import RiskParityExpectedShortfallFixedBudgetStrategy
 from src.platform_core.strategy import StrategyContext
 
@@ -303,7 +303,7 @@ def test_execution_config_shared_by_backtest_sim_and_live(tmp_path: Path):
             "participation_impact": {"enabled": True, "impact_bps_per_1pct": 10},
         },
     }
-    store = SQLiteStore(":memory:")
+    store = InMemoryStore()
     try:
         backtest = PlatformBacktestEngine(config, store, output_dir=tmp_path / "backtests")
         sim = SimPortfolio("sim", config, store, PortfolioState(cash=10000), tmp_path / "checkpoint",

@@ -19,7 +19,7 @@ ref = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = ref
 spec.loader.exec_module(ref)
 from src.platform_core.models import TargetPortfolio
-from src.platform_core.storage import SQLiteStore
+from src.platform_core.storage import InMemoryStore
 
 RATIOS = {}
 
@@ -69,7 +69,7 @@ def run(task):
     config["backtest"].update(start_date=start, end_date=end)
     config["platform"]["run_name"] = f"{name}_{mode}_{phase}_{start}"
     config = ref.apply_slippage_scenario(config, scenario)
-    store = SQLiteStore(":memory:")
+    store = InMemoryStore()
     try:
         result = ref.PlatformBacktestEngine(config, store, output_dir=output / "raw").run()
         row = json.loads((result.output_dir / "manifest.json").read_text(encoding="utf-8"))["metrics"]

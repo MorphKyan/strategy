@@ -50,8 +50,8 @@ def strategy_source(strategy_cls: type) -> str:
 
 class SQLiteStore:
     def __init__(self, db_path: str | Path):
-        if db_path != ":memory:":
-            Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+        db_path = Path(db_path)
+        db_path.parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(db_path)
         self.conn.row_factory = sqlite3.Row
         self._initialize()
@@ -221,3 +221,115 @@ class SQLiteStore:
             (strategy_version_id, portfolio_id, datetime.now().isoformat(timespec="seconds")),
         )
         self.conn.commit()
+
+
+class InMemoryStore:
+    def __init__(self):
+        self.versions: dict[int, dict[str, Any]] = {}
+        self.backtests: dict[int, dict[str, Any]] = {}
+        self.strategy_references: list[dict[str, Any]] = []
+        self.checkpoints: list[dict[str, Any]] = []
+        self.sim_portfolios: dict[str, dict[str, Any]] = {}
+        self.sim_portfolio_runs: dict[int, dict[str, Any]] = {}
+        self.sim_portfolio_events: list[dict[str, Any]] = []
+        self.portfolio_references: list[dict[str, Any]] = []
+        self._next_version_id = 1
+        self._next_backtest_id = 1
+        self._next_sim_run_id = 1
+
+    def close(self) -> None:
+        pass
+
+    def ensure_builtin_version(self, strategy_cls: type, params: dict[str, Any] | None = None) -> int:
+        source_code = strategy_source(strategy_cls)
+        params_json = JSON_ENCODER.encode(params or {})
+        source_hash = stable_hash(source_code)
+        params_hash = stable_hash(params_json)
+        for v_id, v in self.versions.items():
+            if v["name"] == strategy_cls.name and v["source_hash"] == source_hash and v["params_hash"] == params_hash:
+                return v_id
+
+        version_id = self._next_version_id
+        self._next_version_id += 1
+        self.versions[version_id] = {
+            "id": version_id,
+            "name": strategy_cls.name,
+            "version": strategy_cls.version,
+            "source_hash": source_hash,
+            "params_hash": params_hash,
+            "source_code": source_code,
+            "params_json": params_json,
+            "created_at": datetime.now().isoformat(timespec="seconds"),
+            "immutable": 1,
+        }
+        return version_id
+
+    def get_strategy_version(self, version_id: int) -> dict[str, Any]:
+        if version_id not in self.versions:
+            raise KeyError(f"Strategy version not found: {version_id}")
+        return self.versions[version_id]
+
+    def record_backtest(self, run_id: str, config_payload: dict[str, Any], output_dir: str | Path) -> int:
+        backtest_id = self._next_backtest_id
+        self._next_backtest_id += 1
+        self.backtests[backtest_id] = {
+            "id": backtest_id,
+            "run_id": run_id,
+            "config_hash": stable_hash(JSON_ENCODER.encode(config_payload)),
+            "output_dir": str(output_dir),
+            "created_at": datetime.now().isoformat(timespec="seconds"),
+        }
+        return backtest_id
+
+    def add_strategy_reference(self, strategy_version_id: int, ref_type: str, ref_id: str) -> None:
+        self.strategy_references.append({
+            "strategy_version_id": strategy_version_id,
+            "ref_type": ref_type,
+            "ref_id": ref_id,
+            "created_at": datetime.now().isoformat(timespec="seconds"),
+        })
+
+    def add_checkpoint(self, run_id: str, date_value: str, path: str | Path) -> None:
+        self.checkpoints = [
+            c for c in self.checkpoints
+            if not (c["run_id"] == run_id and c["date"] == date_value)
+        ]
+        self.checkpoints.append({
+            "run_id": run_id,
+            "date": date_value,
+            "path": str(path),
+            "created_at": datetime.now().isoformat(timespec="seconds"),
+        })
+
+    def create_sim_portfolio(self, portfolio_id: str, source_checkpoint: str | Path, state_path: str | Path, config_payload: dict[str, Any]) -> None:
+        now = datetime.now().isoformat(timespec="seconds")
+        config_hash = stable_hash(JSON_ENCODER.encode(config_payload))
+        record = self.sim_portfolios.setdefault(portfolio_id, {
+            "portfolio_id": portfolio_id, "source_checkpoint": str(source_checkpoint), "created_at": now,
+        })
+        record.update(state_path=str(state_path), config_hash=config_hash, updated_at=now)
+
+    def record_sim_run(self, portfolio_id: str, asof_date: str, output_dir: str | Path) -> None:
+        run_id = self._next_sim_run_id
+        self._next_sim_run_id += 1
+        self.sim_portfolio_runs[run_id] = {
+            "portfolio_id": portfolio_id,
+            "asof_date": asof_date,
+            "output_dir": str(output_dir),
+            "created_at": datetime.now().isoformat(timespec="seconds"),
+        }
+
+    def add_sim_event(self, portfolio_id: str, event_type: str, payload: dict[str, Any]) -> None:
+        self.sim_portfolio_events.append({
+            "portfolio_id": portfolio_id,
+            "event_type": event_type,
+            "payload_json": JSON_ENCODER.encode(payload),
+            "created_at": datetime.now().isoformat(timespec="seconds"),
+        })
+
+    def add_portfolio_reference(self, strategy_version_id: int, portfolio_id: str) -> None:
+        self.portfolio_references.append({
+            "strategy_version_id": strategy_version_id,
+            "portfolio_id": portfolio_id,
+            "created_at": datetime.now().isoformat(timespec="seconds"),
+        })

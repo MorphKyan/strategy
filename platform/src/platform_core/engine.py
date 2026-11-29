@@ -19,7 +19,7 @@ from src.platform_core.metrics import compute_period_metrics
 from src.platform_core.models import PortfolioState, Position, date_str
 from src.platform_core.runtime_config import apply_runtime_dates
 from src.platform_core.slippage import SLIPPAGE_SCENARIOS, apply_slippage_scenario
-from src.platform_core.storage import SQLiteStore, write_csv_rows, write_json
+from src.platform_core.storage import InMemoryStore, SQLiteStore, write_csv_rows, write_json
 from src.platform_core.strategy import StrategyContext
 from src.platform_core.strategy_registry import get_strategy_class
 
@@ -52,7 +52,7 @@ def load_strategy_config(payload: Any) -> dict[str, Any]:
 
 
 class PlatformBacktestEngine:
-    def __init__(self, config: dict[str, Any], store: SQLiteStore,
+    def __init__(self, config: dict[str, Any], store: InMemoryStore | SQLiteStore,
                  output_dir: str | Path | None = None, config_path: str | Path | None = None):
         self.config = config
         self.store = store

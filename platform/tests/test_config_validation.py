@@ -4,7 +4,7 @@ import pandas as pd
 from src.platform_core.data_store import assets_from_config
 from src.platform_core.engine import PlatformBacktestEngine, load_strategy_config
 from src.platform_core.execution import ExecutionConfig, FeeProfile
-from src.platform_core.storage import SQLiteStore
+from src.platform_core.storage import InMemoryStore
 
 
 @pytest.mark.parametrize("field,value", [("asset_id", "A"), ("code", "AAA")])
@@ -61,5 +61,5 @@ def test_bad_initial_positions_fail_before_backtest_artifacts_are_written(tmp_pa
               "portfolio": {"initial_cash": 1000, "initial_positions": positions},
               "output": {"results_dir": str(tmp_path / "runs")}}
     with pytest.raises(ValueError):
-        PlatformBacktestEngine(config, SQLiteStore(":memory:")).run()
+        PlatformBacktestEngine(config, InMemoryStore()).run()
     assert not (tmp_path / "runs").exists()

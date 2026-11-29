@@ -8,7 +8,7 @@ from src.platform_core.engine import PlatformBacktestEngine
 from src.platform_core.live import LivePortfolio
 from src.platform_core.models import PortfolioState, Position
 from src.platform_core.sim import SimPortfolio
-from src.platform_core.storage import SQLiteStore
+from src.platform_core.storage import InMemoryStore
 
 
 def _config(tmp_path, closes):
@@ -35,7 +35,7 @@ def test_runtime_uses_corporate_actions_from_its_own_market_directory(tmp_path, 
     else:
         pd.DataFrame({"code": ["TEST"], "split_date": ["2024-01-02"], "split_ratio": [2.]}).to_csv(
             f"{directory}/platform_splits.csv", index=False)
-    store = SQLiteStore(":memory:")
+    store = InMemoryStore()
     if mode == "backtest":
         result = PlatformBacktestEngine(config, store).run()
         rows = pd.read_csv(result.output_dir / "nav.csv")

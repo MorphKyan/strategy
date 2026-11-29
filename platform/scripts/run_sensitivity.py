@@ -20,7 +20,7 @@ from src.platform_core.data_store import assets_from_config
 from src.platform_core.experiment import run_backtest, strategy_name
 from src.platform_core.runtime_config import apply_runtime_dates
 from src.platform_core.slippage import REQUIRED_SLIPPAGE_SCENARIOS, apply_slippage_scenario, resolve_slippage_scenarios
-from src.platform_core.storage import SQLiteStore
+from src.platform_core.storage import InMemoryStore, SQLiteStore
 from src.platform_core.visualization import render_sensitivity_charts
 
 
@@ -108,7 +108,7 @@ def main() -> int:
         spacing_label = f"每 {args.calendar_month_step} 个有数据的月份取该月首个可用交易日"
     rows = []
     enable_db = (base_config.get("backtest") or {}).get("enable_database", False)
-    store = SQLiteStore(db_path if enable_db else ":memory:")
+    store = SQLiteStore(db_path) if enable_db else InMemoryStore()
     try:
         scenario_names = resolve_slippage_scenarios(args.slippage_scenario)
         for scenario in scenario_names:

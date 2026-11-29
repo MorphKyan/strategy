@@ -7,7 +7,7 @@ import pytest
 from src.platform_core.attribution import load_shadow_nav
 from src.platform_core.models import PendingIntent, PortfolioState
 from src.platform_core.sim import SimPortfolio
-from src.platform_core.storage import SQLiteStore
+from src.platform_core.storage import InMemoryStore, SQLiteStore
 from src.platform_core.strategy import MonthlyEqualWeightStrategy
 
 
@@ -33,7 +33,7 @@ def _portfolio(tmp_path, store):
 def test_failed_advance_preserves_memory_and_checkpoint_and_can_retry(tmp_path, monkeypatch, failure, persisted):
     from src.platform_core import sim
 
-    store = SQLiteStore(tmp_path / "registry.sqlite") if persisted else SQLiteStore(":memory:")
+    store = SQLiteStore(tmp_path / "registry.sqlite") if persisted else InMemoryStore()
     try:
         portfolio, _ = _portfolio(tmp_path, store)
         state_object = portfolio.state
@@ -72,16 +72,16 @@ def test_failed_advance_preserves_memory_and_checkpoint_and_can_retry(tmp_path, 
 
 
 def test_reload_keeps_the_original_checkpoint_in_run_provenance(tmp_path):
-    portfolio, checkpoint = _portfolio(tmp_path, SQLiteStore(":memory:"))
+    portfolio, checkpoint = _portfolio(tmp_path, InMemoryStore())
     portfolio.advance("2024-01-03")
-    loaded = SimPortfolio.load("test", portfolio.config, SQLiteStore(":memory:"))
+    loaded = SimPortfolio.load("test", portfolio.config, InMemoryStore())
     assert loaded.source_checkpoint == checkpoint
     result = loaded.advance("2024-01-04")
     assert json.loads((result.output_dir / "manifest.json").read_text())["source_checkpoint"] == str(checkpoint)
 
 
 def test_calendar_extension_is_for_signals_and_cannot_create_a_fake_trading_day(tmp_path):
-    portfolio, _ = _portfolio(tmp_path, SQLiteStore(":memory:"))
+    portfolio, _ = _portfolio(tmp_path, InMemoryStore())
     result = portfolio.advance("2024-01-05")
     assert result.metrics["processed_days"] == 2
     assert portfolio.state.last_date == date(2024, 1, 4)
@@ -91,7 +91,7 @@ def test_calendar_extension_is_for_signals_and_cannot_create_a_fake_trading_day(
 def test_failed_run_stays_excluded_after_a_later_different_window_commits(tmp_path, monkeypatch):
     from src.platform_core import sim
 
-    portfolio, _ = _portfolio(tmp_path, SQLiteStore(":memory:"))
+    portfolio, _ = _portfolio(tmp_path, InMemoryStore())
     original_write = sim.write_json
     with monkeypatch.context() as patch:
         def fail(path, payload):
@@ -105,6 +105,6 @@ def test_failed_run_stays_excluded_after_a_later_different_window_commits(tmp_pa
     portfolio.config["backtest"] = {"start_date": "2024-01-04"}
     portfolio.advance("2024-01-04")
     assert [row["date"] for row in load_shadow_nav(portfolio.portfolio_dir)] == ["2024-01-04"]
-    loaded = SimPortfolio.load("test", portfolio.config, SQLiteStore(":memory:"))
+    loaded = SimPortfolio.load("test", portfolio.config, InMemoryStore())
     loaded.advance("2024-01-04")
     assert [row["date"] for row in load_shadow_nav(portfolio.portfolio_dir)] == ["2024-01-04"]

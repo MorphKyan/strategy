@@ -6,7 +6,7 @@ import pytest
 from src.platform_core.live import LivePortfolio
 from src.platform_core.models import PendingIntent, PortfolioState, Position
 from src.platform_core.sim import SimPortfolio
-from src.platform_core.storage import SQLiteStore
+from src.platform_core.storage import InMemoryStore
 
 
 def _config(tmp_path):
@@ -25,7 +25,7 @@ def test_checkpoint_with_removed_asset_fails_before_creating_or_overwriting_port
     path = tmp_path / "checkpoint.json"
     path.write_text(json.dumps(state.to_dict()))
     with pytest.raises(ValueError, match="REMOVED"):
-        SimPortfolio.create_from_checkpoint(path, _config(tmp_path), SQLiteStore(":memory:"), portfolio_id="test")
+        SimPortfolio.create_from_checkpoint(path, _config(tmp_path), InMemoryStore(), portfolio_id="test")
     assert not (tmp_path / "sims").exists()
 
 
@@ -33,11 +33,11 @@ def test_creating_existing_sim_id_preserves_previous_state(tmp_path):
     path = tmp_path / "checkpoint.json"
     path.write_text(json.dumps(PortfolioState(cash=1000).to_dict()))
     config = _config(tmp_path)
-    portfolio = SimPortfolio.create_from_checkpoint(path, config, SQLiteStore(":memory:"), portfolio_id="test")
+    portfolio = SimPortfolio.create_from_checkpoint(path, config, InMemoryStore(), portfolio_id="test")
     before = portfolio.state_path.read_bytes()
     path.write_text(json.dumps(PortfolioState(cash=500).to_dict()))
     with pytest.raises(FileExistsError):
-        SimPortfolio.create_from_checkpoint(path, config, SQLiteStore(":memory:"), portfolio_id="test")
+        SimPortfolio.create_from_checkpoint(path, config, InMemoryStore(), portfolio_id="test")
     assert portfolio.state_path.read_bytes() == before
 
 

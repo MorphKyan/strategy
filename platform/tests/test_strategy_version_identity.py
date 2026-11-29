@@ -7,7 +7,7 @@ import pytest
 from src.platform_core.engine import PlatformBacktestEngine
 from src.platform_core.models import PortfolioState
 from src.platform_core.sim import SimPortfolio
-from src.platform_core.storage import SQLiteStore
+from src.platform_core.storage import InMemoryStore
 from src.platform_core.strategies.fixed_weight import FixedWeightThresholdStrategy
 from src.platform_core.strategy import MonthlyEqualWeightStrategy
 
@@ -17,7 +17,7 @@ from src.platform_core.strategy import MonthlyEqualWeightStrategy
 def test_runtime_records_actual_strategy_instead_of_trusting_foreign_version_id(tmp_path, mode, mismatch):
     pd.DataFrame({"trade_date": ["2024-01-01", "2024-01-02", "2024-01-03"],
                   "close": 10, "volume": 1000}).to_csv(tmp_path / "A.csv", index=False)
-    store = SQLiteStore(":memory:")
+    store = InMemoryStore()
     old_cls = FixedWeightThresholdStrategy if mismatch == "class" else MonthlyEqualWeightStrategy
     old_id = store.ensure_builtin_version(old_cls, {"universe": ["OLD"]})
     config = {"data": {"data_dir": str(tmp_path)}, "assets": [{"asset_id": "A", "code": "A"}],
@@ -47,7 +47,7 @@ def test_sim_does_not_restore_runtime_without_matching_source_proof(tmp_path, mo
     })
     observed = []
     monkeypatch.setattr(MonthlyEqualWeightStrategy, "generate_targets", lambda self, context: observed.append(context.runtime.get("stale")))
-    portfolio = SimPortfolio("test", config, SQLiteStore(":memory:"), state, tmp_path / "checkpoint", output_root=tmp_path / "sims")
+    portfolio = SimPortfolio("test", config, InMemoryStore(), state, tmp_path / "checkpoint", output_root=tmp_path / "sims")
     portfolio.advance("2024-01-02")
     assert observed == [None]
     assert state.strategy_state["_strategy_runtime"]["identity"]["source_hash"]

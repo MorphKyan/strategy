@@ -23,7 +23,7 @@ ref = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = ref
 spec.loader.exec_module(ref)
 from src.platform_core.models import TargetPortfolio
-from src.platform_core.storage import SQLiteStore
+from src.platform_core.storage import InMemoryStore
 from src.platform_core.strategy import Strategy
 from src.platform_core.strategy_registry import BUILTIN_STRATEGIES
 
@@ -204,7 +204,7 @@ def run_case(task):
     config["strategy"]["params"]["bond_asset"] = bond
     if mode == "mixed0":
         config["execution"]["weight_tolerance_by_asset_id"] = {bond: 0.}
-    store = SQLiteStore(":memory:")
+    store = InMemoryStore()
     engine = ref.ResearchEngine(config, store, output_dir=task["raw"])
     engine.execution = ref.BondFreeExecution(engine.execution.config, bond)
     result = engine.run()

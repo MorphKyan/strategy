@@ -11,7 +11,7 @@ if str(ROOT) not in sys.path:
 os.chdir(ROOT)
 
 from src.platform_core.sim import SimPortfolio
-from src.platform_core.storage import SQLiteStore
+from src.platform_core.storage import InMemoryStore, SQLiteStore
 
 
 def main() -> int:
@@ -36,7 +36,7 @@ def main() -> int:
     if not resume and not args.checkpoint:
         parser.error("新建模拟组合需要 --checkpoint；续跑请指定已有的 --portfolio-id。")
     enable_db = (config.get("backtest") or {}).get("enable_database", False)
-    store = SQLiteStore(db_path if enable_db else ":memory:")
+    store = SQLiteStore(db_path) if enable_db else InMemoryStore()
     try:
         if resume:
             portfolio = SimPortfolio.load(args.portfolio_id, config, store, output_root=output_dir)

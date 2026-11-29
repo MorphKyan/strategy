@@ -13,7 +13,7 @@ from src.platform_core.engine import PlatformBacktestEngine
 from src.platform_core.metrics import OOS_START_DATE, TRAINING_END_DATE, build_platform_metrics, comparison_metrics
 from src.platform_core.runtime_config import apply_runtime_dates
 from src.platform_core.slippage import apply_slippage_scenario
-from src.platform_core.storage import SQLiteStore, write_json
+from src.platform_core.storage import InMemoryStore, SQLiteStore, write_json
 from src.platform_core.visualization import render_platform_charts
 
 
@@ -44,7 +44,7 @@ def strategy_name(config: dict[str, Any]) -> str:
 def run_backtest(
     config: dict[str, Any],
     label: str,
-    store: SQLiteStore,
+    store: InMemoryStore | SQLiteStore,
     raw_root: str | Path,
     render_charts: bool = True,
 ) -> ExperimentRun:
@@ -228,7 +228,7 @@ def run_platform_experiment(
     raw_dir.mkdir(parents=True, exist_ok=False)
 
     enable_db = (candidate_config.get("backtest") or {}).get("enable_database", False)
-    store = SQLiteStore(db_path if enable_db else ":memory:")
+    store = SQLiteStore(db_path) if enable_db else InMemoryStore()
     try:
         candidate = run_backtest(candidate_config, "candidate", store, raw_dir, render_charts=render_charts)
         baseline = None

@@ -13,7 +13,7 @@ os.chdir(ROOT)
 from src.platform_core.engine import PlatformBacktestEngine
 from src.platform_core.runtime_config import apply_runtime_dates
 from src.platform_core.slippage import REQUIRED_SLIPPAGE_SCENARIOS, apply_slippage_scenario, resolve_slippage_scenarios
-from src.platform_core.storage import SQLiteStore
+from src.platform_core.storage import InMemoryStore, SQLiteStore
 
 
 def main() -> int:
@@ -40,7 +40,7 @@ def main() -> int:
     base_config = apply_runtime_dates(yaml.safe_load(config_path.read_text(encoding="utf-8")),
                                       start_date=args.start_date, end_date=args.end_date)
     enable_db = (base_config.get("backtest") or {}).get("enable_database", False)
-    store = SQLiteStore(db_path if enable_db else ":memory:")
+    store = SQLiteStore(db_path) if enable_db else InMemoryStore()
     try:
         scenario_names = resolve_slippage_scenarios(args.slippage_scenario)
         results = []

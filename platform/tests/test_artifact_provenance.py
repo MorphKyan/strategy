@@ -8,7 +8,7 @@ import yaml
 from src.platform_core.engine import PlatformBacktestEngine
 from src.platform_core.runtime_config import apply_runtime_dates
 from src.platform_core.slippage import apply_slippage_scenario
-from src.platform_core.storage import SQLiteStore
+from src.platform_core.storage import InMemoryStore
 
 
 @pytest.mark.parametrize("case,formal", [
@@ -48,7 +48,7 @@ def test_only_proven_fixed_full_history_runs_use_formal_root(tmp_path, monkeypat
         config = apply_runtime_dates(config, start_date="2024-01-02")
     if case == "changed_params":
         config["strategy"]["params"] = {"rebalance_threshold": 0.2}
-    engine = PlatformBacktestEngine(config, SQLiteStore(":memory:"),
+    engine = PlatformBacktestEngine(config, InMemoryStore(),
                                     config_path=None if case == "unproven" else config_path)
     expected = tmp_path / ("results/backtests" if formal else "results/temporary_backtests/direct")
     assert engine.output_dir.parent == expected
@@ -66,7 +66,7 @@ def test_explicit_temporary_output_remains_temporary(tmp_path, monkeypatch):
     config = {"data": {"data_dir": str(tmp_path)}, "assets": [{"asset_id": "A", "code": "A"}],
               "strategy": {"strategy_name": "monthly_equal_weight"}}
     output = tmp_path / "results/temporary_backtests/experiments"
-    engine = PlatformBacktestEngine(config, SQLiteStore(":memory:"), output_dir=output)
+    engine = PlatformBacktestEngine(config, InMemoryStore(), output_dir=output)
     assert engine.output_dir.parent == output
 
 
@@ -78,7 +78,7 @@ def test_published_index_virtual_fills_are_marked_as_research_simulation(tmp_pat
               "strategy": {"strategy_name": "monthly_equal_weight"}, "portfolio": {"initial_cash": 100000},
               "execution": {"fee": {"rate": 0, "min_fee": 0}, "slippage": {"default_bps": 0}},
               "output": {"results_dir": str(tmp_path / "runs")}}
-    result = PlatformBacktestEngine(config, SQLiteStore(":memory:")).run()
+    result = PlatformBacktestEngine(config, InMemoryStore()).run()
     assert result.metrics["trade_count"] == 1
     manifest = json.loads((result.output_dir / "manifest.json").read_text())
     assert manifest["instrument_semantics"] == {"research_simulation": True, "non_tradable_indices": ["INDEX"]}
