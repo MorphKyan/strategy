@@ -14,6 +14,7 @@ if str(ETF_ROOT) not in sys.path:
 os.chdir(REPO_ROOT)
 
 from src.selection import (
+    MarketDataUnavailable,
     build_baskets,
     generate_platform_configs,
     run_platform_validation,
@@ -44,7 +45,7 @@ def main() -> int:
 
     try:
         ranking, sleeve_corrs, candidates = screen_sleeves(config, allow_raw_prices=args.allow_raw_prices)
-    except RuntimeError:
+    except MarketDataUnavailable:
         command = [sys.executable, str(REPO_ROOT / "platform/scripts/sync_all_market_data.py"),
                    "--data-dir", str(resolve_repo_path(paths.get("data_dir", "platform/data")))]
         for item in config.get("candidates", []):

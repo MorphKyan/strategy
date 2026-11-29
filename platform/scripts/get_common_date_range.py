@@ -1,93 +1,58 @@
-# -*- coding: utf-8 -*-
 import argparse
-import os
 import sys
-import yaml
+from datetime import date
 from pathlib import Path
+
 import pandas as pd
+import yaml
 
-ORIG_CWD = Path.cwd()
-ROOT = Path(__file__).resolve().parent.parent
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
-os.chdir(ROOT)
 
-def resolve_path(path_str: str, root_dir: Path, orig_cwd: Path) -> Path:
-    p = Path(path_str)
-    if p.is_absolute():
-        return p
-    if (orig_cwd / p).exists():
-        return orig_cwd / p
-    if (root_dir / p).exists():
-        return root_dir / p
-    if (root_dir.parent / p).exists():
-        return root_dir.parent / p
-    parts = p.parts
-    if parts and parts[0] == "platform":
-        return root_dir.parent / p
-    return root_dir / p
+ROOT = Path(__file__).resolve().parents[1]
 
-def get_asset_dates(data_dir: Path, code: str) -> set:
+
+def get_asset_dates(data_dir: Path, code: str) -> set[date]:
     path = data_dir / f"{code}.csv"
-    if not path.exists():
-        print(f"Warning: Data file not found for asset code {code}: {path}", file=sys.stderr)
+    try:
+        quotes = pd.read_csv(path, usecols=["trade_date", "close"])
+    except (OSError, ValueError) as exc:
+        print(f"Warning: Cannot read quotes for {code}: {exc}", file=sys.stderr)
         return set()
-    df = pd.read_csv(path)
-    if "trade_date" not in df.columns:
-        print(f"Warning: trade_date column not found in {path}", file=sys.stderr)
-        return set()
-    df = df.dropna(subset=["close"])
-    dates = pd.to_datetime(df["trade_date"]).dt.date.tolist()
-    return set(dates)
+    close = pd.to_numeric(quotes["close"], errors="coerce")
+    valid = close.between(0, float("inf"), inclusive="neither")
+    dates = pd.to_datetime(quotes.loc[valid, "trade_date"], errors="coerce").dropna()
+    return set(dates.dt.date)
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Find the longest common date range (intersection of history) for assets.")
-    parser.add_argument("--config", nargs="+", help="One or more platform YAML config paths.")
+    parser.add_argument("--config", nargs="+", help="One or more YAML paths, relative to platform/ or absolute.")
     parser.add_argument("--codes", nargs="+", help="One or more asset codes directly.")
-    parser.add_argument("--data-dir", default="data", help="Local data directory.")
+    parser.add_argument("--data-dir", default="data", help="Local data directory, relative to platform/ or absolute.")
     args = parser.parse_args()
 
     if not args.config and not args.codes:
         print("Error: Must specify either --config or --codes", file=sys.stderr)
         return 1
 
-    codes = set()
-    data_dir = resolve_path(args.data_dir, ROOT, ORIG_CWD)
-
-    if args.codes:
-        for code in args.codes:
-            codes.add(code.strip())
-
-    if args.config:
-        for config_path_str in args.config:
-            config_path = resolve_path(config_path_str, ROOT, ORIG_CWD)
-            # Extra fallback: if config is just a filename, try platform/configs/
-            if not config_path.exists() and not Path(config_path_str).parent.name:
-                fallback_path = ROOT / "configs" / config_path_str
-                if fallback_path.exists():
-                    config_path = fallback_path
-
-            if not config_path.exists():
-                print(f"Error: Config file not found: {config_path_str}", file=sys.stderr)
-                return 1
-            config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-            for asset in config.get("assets", []):
-                if "code" in asset:
-                    codes.add(str(asset["code"]).strip())
+    codes = {code.strip() for code in args.codes or []}
+    data_dir = ROOT / args.data_dir
+    for value in args.config or []:
+        config_path = ROOT / value
+        if not config_path.is_file():
+            print(f"Error: Config file not found: {config_path}", file=sys.stderr)
+            return 1
+        config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        codes.update(str(asset["code"]).strip() for asset in config.get("assets", []) if "code" in asset)
 
     if not codes:
         print("Error: No asset codes found.", file=sys.stderr)
         return 1
 
-    print(f"Selected assets: {sorted(list(codes))}", file=sys.stderr)
-
-    common_dates = None
-    for code in codes:
-        asset_dates = get_asset_dates(data_dir, code)
-        if common_dates is None:
-            common_dates = asset_dates
-        else:
-            common_dates = common_dates.intersection(asset_dates)
+    print(f"Selected assets: {sorted(codes)}", file=sys.stderr)
+    date_sets = (get_asset_dates(data_dir, code) for code in sorted(codes))
+    common_dates = next(date_sets)
+    for dates in date_sets:
+        common_dates.intersection_update(dates)
 
     if not common_dates:
         print("Error: No common trading dates found for the specified assets.", file=sys.stderr)

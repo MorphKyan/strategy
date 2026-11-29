@@ -36,11 +36,7 @@ def main() -> int:
     if not resume and not args.checkpoint:
         parser.error("新建模拟组合需要 --checkpoint；续跑请指定已有的 --portfolio-id。")
     enable_db = (config.get("backtest") or {}).get("enable_database", False)
-    if enable_db:
-        store = SQLiteStore(db_path)
-    else:
-        from src.platform_core.storage import InMemoryStore
-        store = InMemoryStore()
+    store = SQLiteStore(db_path if enable_db else ":memory:")
     try:
         if resume:
             portfolio = SimPortfolio.load(args.portfolio_id, config, store, output_root=output_dir)

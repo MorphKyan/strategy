@@ -46,7 +46,8 @@ from src.platform_core.models import (
     date_str,
     parse_date,
 )
-from src.platform_core.strategy import StrategyContext, get_strategy_class
+from src.platform_core.strategy import StrategyContext
+from src.platform_core.strategy_registry import get_strategy_class
 from src.platform_core.storage import stable_hash, strategy_source, write_json
 
 

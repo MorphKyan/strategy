@@ -15,12 +15,12 @@ This directory owns the event-driven backtest, simulated portfolio, live-plannin
 
 Entrypoints resolve relative paths from `platform/`:
 
-- Backtest: `.\env\Scripts\python.exe platform\scripts\run_platform_backtest.py --config configs\baseline_r1_domestic_rolling.yaml`
-- Experiment: `.\env\Scripts\python.exe platform\scripts\run_platform_experiment.py --config configs\baseline_r1_domestic_rolling.yaml`
-- Sensitivity: `.\env\Scripts\python.exe platform\scripts\run_sensitivity.py --config configs\baseline_r1_domestic_rolling.yaml`
-- Data sync: `.\env\Scripts\python.exe platform\scripts\sync_platform_data.py --config configs\baseline_r1_domestic_rolling.yaml`
+- Backtest: `.\env\Scripts\python.exe platform\scripts\run_platform_backtest.py --config configs\domestic_rolling_bond_10y.yaml`
+- Experiment: `.\env\Scripts\python.exe platform\scripts\run_platform_experiment.py --config configs\domestic_rolling_bond_10y.yaml`
+- Sensitivity: `.\env\Scripts\python.exe platform\scripts\run_sensitivity.py --config configs\domestic_rolling_bond_10y.yaml`
+- Data sync: `.\env\Scripts\python.exe platform\scripts\sync_platform_data.py --config configs\domestic_rolling_bond_10y.yaml`
 - All-market sync: `.\env\Scripts\python.exe platform\scripts\sync_all_market_data.py`
-- Common range: `.\env\Scripts\python.exe platform\scripts\get_common_date_range.py --config platform\configs\baseline_r1_domestic_rolling.yaml`
+- Common range: `.\env\Scripts\python.exe platform\scripts\get_common_date_range.py --config configs\domestic_rolling_bond_10y.yaml`
 
 Use `.\env\python.exe` instead when that is the project's actual Python layout. Do not reference missing configs.
 

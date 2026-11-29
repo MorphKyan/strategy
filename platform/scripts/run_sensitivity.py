@@ -108,11 +108,7 @@ def main() -> int:
         spacing_label = f"每 {args.calendar_month_step} 个有数据的月份取该月首个可用交易日"
     rows = []
     enable_db = (base_config.get("backtest") or {}).get("enable_database", False)
-    if enable_db:
-        store = SQLiteStore(db_path)
-    else:
-        from src.platform_core.storage import InMemoryStore
-        store = InMemoryStore()
+    store = SQLiteStore(db_path if enable_db else ":memory:")
     try:
         scenario_names = resolve_slippage_scenarios(args.slippage_scenario)
         for scenario in scenario_names:

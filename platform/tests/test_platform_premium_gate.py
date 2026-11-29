@@ -15,7 +15,8 @@ import pytest
 from src.platform_core.etf_premium import EtfPremiumStore
 from src.platform_core.models import Asset, Bar, PortfolioState, Position
 from src.platform_core.strategies.premium_gated_satellite import PremiumGatedSatelliteStrategy
-from src.platform_core.strategy import BUILTIN_STRATEGIES, StrategyContext
+from src.platform_core.strategy import StrategyContext
+from src.platform_core.strategy_registry import BUILTIN_STRATEGIES
 
 SAT = "CN_ETF:513100.SH"
 CORE = ["CN_ETF:510300.SH", "CN_ETF:511260.SH", "CN_ETF:518880.SH", "CN_ETF:512890.SH"]

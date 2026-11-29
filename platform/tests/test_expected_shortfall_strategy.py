@@ -4,7 +4,8 @@ import numpy as np
 import pytest
 
 import pandas as pd
-from src.platform_core.strategy import RiskParityStrategy, StrategyContext, get_strategy_class
+from src.platform_core.strategy import RiskParityStrategy, StrategyContext
+from src.platform_core.strategy_registry import get_strategy_class
 from src.platform_core.strategies.expected_shortfall import (
     RiskParityExpectedShortfallFixedBudgetStrategy,
 )

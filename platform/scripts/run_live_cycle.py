@@ -205,9 +205,9 @@ def main() -> int:
     if args.shadow:
         # 影子模拟组合每日跟跑（月度归因的模型侧，蓝图 A5）；失败不阻断日报环路
         from src.platform_core.sim import SimPortfolio
-        from src.platform_core.storage import InMemoryStore
+        from src.platform_core.storage import SQLiteStore
 
-        store = InMemoryStore()
+        store = SQLiteStore(":memory:")
         try:
             shadow = SimPortfolio.load(args.shadow, config, store)
             shadow_result = shadow.advance(str(result.plan.plan_date))

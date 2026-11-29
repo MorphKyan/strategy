@@ -14,7 +14,7 @@ from src.platform_core.live import LivePortfolio, PlanResult
 from src.platform_core.models import PortfolioState, TargetPortfolio, parse_date
 from src.platform_core.notify import resolve_channels, send_notification
 from src.platform_core.sim import SimPortfolio
-from src.platform_core.storage import InMemoryStore
+from src.platform_core.storage import SQLiteStore
 from src.platform_core.strategies.expected_shortfall import RiskParityExpectedShortfallFixedBudgetStrategy
 from src.platform_core.strategy import StrategyContext
 
@@ -269,7 +269,7 @@ def test_plan_uses_close_even_when_backtest_uses_open(tmp_path: Path):
         opens={"AAA": {"2024-01-31": 8}, "BBB": {"2024-01-31": 9}},
     )
     config = _live_config(data_dir)
-    config["execution"].update({"execution_price_field": "open", "slippage_bps": 0.0})
+    config["execution"].update({"execution_price_field": "open", "slippage": {"default_bps": 0}})
     config["execution"]["fee"] = {"rate": 0.001, "min_fee": 5, "by_asset_id": {"B": {"rate": 0, "min_fee": 0}}}
     portfolio = LivePortfolio("live_test", config, output_root=tmp_path / "live")
     holdings = _write_holdings(tmp_path / "holdings.csv", ["AAA,300,"])
@@ -296,14 +296,14 @@ def test_execution_config_shared_by_backtest_sim_and_live(tmp_path: Path):
         "execution_price_field": "open", "fee": {"rate": 0.001, "min_fee": 5},
         "weight_tolerance": 0.02, "weight_tolerance_by_asset_id": {"A": 0.01},
         "cash_buffer_pct": 0.03, "skip_below_lot": False, "order_priority": "target_gap_desc",
-        "unfilled_policy": "cancel", "round_mode": "floor", "slippage_bps": 99,
+        "unfilled_policy": "cancel", "round_mode": "floor",
         "slippage": {
             "default_bps": 3, "qdii_commodity_bps": 8,
             "asset_bps": {"A": 4}, "code_bps": {"BBB": 7},
             "participation_impact": {"enabled": True, "impact_bps_per_1pct": 10},
         },
     }
-    store = InMemoryStore()
+    store = SQLiteStore(":memory:")
     try:
         backtest = PlatformBacktestEngine(config, store, output_dir=tmp_path / "backtests")
         sim = SimPortfolio("sim", config, store, PortfolioState(cash=10000), tmp_path / "checkpoint",

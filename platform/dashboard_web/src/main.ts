@@ -18,12 +18,4 @@ const router = createRouter({
   scrollBehavior: (to, from, position) => position ?? (to.path === from.path ? false : { top: 0 }),
 })
 
-router.beforeEach(to => {
-  if ('theme' in to.query) {
-    const query = { ...to.query }
-    delete query.theme
-    return { path: to.path, query, hash: to.hash, replace: true }
-  }
-})
-
 createApp(App).use(router).mount('#app')

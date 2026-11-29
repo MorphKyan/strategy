@@ -6,7 +6,7 @@ import yaml
 from src.platform_core.data_store import assets_from_config
 from src.platform_core.engine import load_strategy_config
 from src.platform_core.execution import ExecutionConfig
-from src.platform_core.strategy import get_strategy_class
+from src.platform_core.strategy_registry import get_strategy_class
 from src.platform_core.sync_universe import discover_fixed_configs
 
 

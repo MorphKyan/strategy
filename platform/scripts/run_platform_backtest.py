@@ -40,11 +40,7 @@ def main() -> int:
     base_config = apply_runtime_dates(yaml.safe_load(config_path.read_text(encoding="utf-8")),
                                       start_date=args.start_date, end_date=args.end_date)
     enable_db = (base_config.get("backtest") or {}).get("enable_database", False)
-    if enable_db:
-        store = SQLiteStore(db_path)
-    else:
-        from src.platform_core.storage import InMemoryStore
-        store = InMemoryStore()
+    store = SQLiteStore(db_path if enable_db else ":memory:")
     try:
         scenario_names = resolve_slippage_scenarios(args.slippage_scenario)
         results = []

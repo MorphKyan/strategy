@@ -25,7 +25,7 @@ def test_stale_screening_syncs_all_candidates_and_stops_on_failure(tmp_path, mon
     def screen(*args, **kwargs):
         calls.append(1)
         if len(calls) == 1 or failure == "recheck":
-            raise RuntimeError("行情过期")
+            raise module.MarketDataUnavailable("行情过期")
         return pd.DataFrame(), {}, {}
 
     def sync(command, **kwargs):

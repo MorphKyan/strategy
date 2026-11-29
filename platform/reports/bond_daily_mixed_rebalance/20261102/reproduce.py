@@ -11,6 +11,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+from contextlib import closing
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import replace
 from datetime import date
@@ -27,8 +28,9 @@ from src.platform_core.data_store import assets_from_config, validate_market_dat
 from src.platform_core.engine import PlatformBacktestEngine
 from src.platform_core.execution import ExecutionEngine, FeeProfile
 from src.platform_core.models import PendingIntent, PortfolioState, TargetPortfolio
-from src.platform_core.storage import InMemoryStore
-from src.platform_core.strategy import BUILTIN_STRATEGIES, Strategy, StrategyContext
+from src.platform_core.storage import SQLiteStore
+from src.platform_core.strategy import Strategy, StrategyContext
+from src.platform_core.strategy_registry import BUILTIN_STRATEGIES
 from src.platform_core.strategies.expected_shortfall import RiskParityExpectedShortfallFixedBudgetStrategy as ES
 from src.platform_core.slippage import apply_slippage_scenario
 
@@ -186,7 +188,7 @@ def run_case(task):
     config = apply_slippage_scenario(config, task["scenario"])
     if mode == "mixed0":
         config["execution"]["weight_tolerance_by_asset_id"] = {bond: 0.0}
-    store = InMemoryStore()
+    store = SQLiteStore(":memory:")
     engine = ResearchEngine(config, store, output_dir=task["raw"])
     if mode != "charged_daily":
         engine.execution = BondFreeExecution(engine.execution.config, bond)
@@ -338,7 +340,8 @@ def main():
             info = provenance[name]
             config["backtest"] = {"start_date": info["start"], "end_date": info["end"]}
             config["strategy"]["params"]["rebalance_frequency"] = "daily"
-            baseline = PlatformBacktestEngine(config, InMemoryStore(), output_dir=output / "original_baseline").run()
+            with closing(SQLiteStore(":memory:")) as store:
+                baseline = PlatformBacktestEngine(config, store, output_dir=output / "original_baseline").run()
             metrics = json.loads((baseline.output_dir / "manifest.json").read_text(encoding="utf-8"))["metrics"]
             previous = next(r for r in rows if r["universe"] == name and r["mode"] == "charged_daily" and r["phase"] == "base" and r["scenario"] == "default")
             differences = {k: abs(metrics[k] - previous[k]) for k in ("annualized_return", "sharpe_ratio", "fee_total", "trade_count")}

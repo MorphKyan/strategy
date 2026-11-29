@@ -155,14 +155,22 @@ def init_worker(source):
 
 def worker(task):
     from src.platform_core.engine import PlatformBacktestEngine
-    from src.platform_core.storage import InMemoryStore
     from src.platform_core.slippage import apply_slippage_scenario
-    from src.platform_core.strategy import get_strategy_class
     result = {k: task[k] for k in ("id", "config_id", "revision", "scenario", "phase", "start", "end")}
     started = time.monotonic()
     try:
         cfg = copy.deepcopy(task["config"])
         calendar(cfg)
+        if task["revision"] == "current":
+            from src.platform_core.storage import SQLiteStore
+            from src.platform_core.strategy_registry import get_strategy_class
+
+            store_class, store_args = SQLiteStore, (":memory:",)
+        else:
+            from src.platform_core.storage import InMemoryStore
+            from src.platform_core.strategy import get_strategy_class
+
+            store_class, store_args = InMemoryStore, ()
         get_strategy_class(cfg["strategy"]["strategy_name"])
         cfg.setdefault("platform", {})["run_name"] = task["id"][:18]
         cfg.setdefault("data", {})["data_dir"] = str(PLATFORM / "data")
@@ -181,7 +189,7 @@ def worker(task):
             seg = cfg.pop("strategy")
             seg.update(start_date=cfg["backtest"].get("start_date"), end_date=None)
             cfg["strategies"] = {"segments": [seg]}
-        store = InMemoryStore()
+        store = store_class(*store_args)
         try:
             run = PlatformBacktestEngine(cfg, store, output_dir=task["raw"]).run()
         finally:

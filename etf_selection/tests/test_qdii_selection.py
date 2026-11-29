@@ -64,7 +64,7 @@ def test_unsorted_etf_quotes_do_not_fill_factors_from_future(tmp_path):
                   "close": 10, "volume": 100}).to_csv(tmp_path / "A.csv", index=False)
     pd.DataFrame({"trade_date": ["2024-01-01", "2024-01-03"], "hfq_factor": [1, 2]}).to_csv(
         tmp_path / "A_hfq_factor.csv", index=False)
-    result = selection.load_adjusted_price(tmp_path, {"code": "A"})
+    result = selection.load_adjusted_price(tmp_path, {"code": "A"}, selection.read_market_quotes(tmp_path, "A"))
     assert result.price.tolist() == [10, 10, 20]
 
 
@@ -72,4 +72,4 @@ def test_etf_factor_before_first_quote_is_retained(tmp_path):
     pd.DataFrame({"trade_date": ["2024-01-02", "2024-01-03"], "close": 10}).to_csv(tmp_path / "A.csv", index=False)
     pd.DataFrame({"trade_date": ["2024-01-01", "2024-01-04"], "hfq_factor": [2, 3]}).to_csv(
         tmp_path / "A_hfq_factor.csv", index=False)
-    assert selection.load_adjusted_price(tmp_path, {"code": "A"}).price.tolist() == [20, 20]
+    assert selection.load_adjusted_price(tmp_path, {"code": "A"}, selection.read_market_quotes(tmp_path, "A")).price.tolist() == [20, 20]

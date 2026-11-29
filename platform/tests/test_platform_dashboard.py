@@ -20,7 +20,6 @@ from src.platform_dashboard.artifacts import (
     filter_runs,
     latest_positions,
     latest_ticket,
-    list_tickets,
     market_history_for_window,
     infer_slippage_scenario,
     max_drawdown,
@@ -31,7 +30,6 @@ from src.platform_dashboard.artifacts import (
     read_portfolio_nav,
     read_run_metrics,
     read_sim_run_table,
-    read_ticket_orders,
     read_run_table,
     read_corporate_actions,
     read_market_history,
@@ -386,16 +384,31 @@ def test_market_history_for_window_uses_inclusive_backtest_dates() -> None:
     assert sliced["close"].tolist() == [11, 12, 13]
 
 
-def test_rebalance_events_aggregates_filled_orders() -> None:
+def test_rebalance_charts_and_events_show_only_filled_orders(tmp_path, monkeypatch):
+    from src.platform_dashboard import api
+
     orders = pd.DataFrame([
-        {"date": "2025-01-03", "signal_date": "2025-01-02", "status": "FILLED", "trade_value": 100},
-        {"date": "2025-01-03", "signal_date": "2025-01-02", "status": "FILLED", "trade_value": -50},
-        {"date": "2025-01-04", "signal_date": "2025-01-03", "status": "REJECTED", "trade_value": 20},
+        {"date": "2025-01-03", "signal_date": "2025-01-02", "status": "FILLED", "trade_value": 100,
+         "asset_id": "510300", "side": "BUY", "price": 10},
+        {"date": "2025-01-03", "signal_date": "2025-01-02", "status": "FILLED", "trade_value": -50,
+         "asset_id": "510300", "side": "SELL", "price": 10},
+        {"date": "2025-01-06", "signal_date": "2025-01-03", "status": "REJECTED", "trade_value": 20,
+         "asset_id": "510300", "side": "BUY", "price": 9},
+        {"date": "2025-01-06", "signal_date": "2025-01-03", "status": "REJECTED", "trade_value": 20,
+         "asset_id": "510500", "side": "BUY", "price": 9},
     ])
-    events = rebalance_events(orders)
-    assert len(events) == 1
-    assert events["order_count"].iloc[0] == 2
-    assert events["trade_value"].iloc[0] == pytest.approx(150)
+    orders.to_csv(tmp_path / "orders.csv", index=False)
+    monkeypatch.setattr(api.data, "read_market_history", lambda *_: pd.DataFrame({
+        "trade_date": pd.to_datetime(["2025-01-03", "2025-01-06"]), "close": [10, 9],
+    }))
+    run = RunRecord("test", tmp_path, "2025-01-06", "2025-01-02", "2025-01-06", {}, {})
+    result = api.rebalance(run, "510300")
+    events = result["tables"][0]["rows"]
+    assert result["assets"] == ["510300"]
+    assert len(events) == 1 and events[0]["order_count"] == 2
+    assert events[0]["trade_value"] == pytest.approx(150)
+    buy = next(trace for trace in result["charts"][0]["data"] if trace["name"] == "买入")
+    assert len(buy["x"]) == 1
 
 
 def test_rebalance_events_accepts_orders_without_trade_value():
@@ -585,24 +598,7 @@ def test_nav_summary_metrics_gates_annualized_on_small_sample() -> None:
     assert nav_summary_metrics(pd.DataFrame())["observations"] == 0
 
 
-def test_ticket_history_and_sim_run_tables(tmp_path: Path) -> None:
-    tickets = tmp_path / "tickets"
-    tickets.mkdir()
-    (tickets / "ticket_2026-07-09.txt").write_text("【调仓单】基于 2026-07-09 收盘估算", encoding="utf-8")
-    pd.DataFrame([{"asset_id": "A", "code": "510300", "side": "BUY", "date": "2026-07-09"}]).to_csv(
-        tickets / "ticket_2026-07-09.csv", index=False
-    )
-    (tickets / "ticket_2026-07-10.txt").write_text("【无操作】2026-07-10 阈值带内", encoding="utf-8")
-
-    frame = list_tickets(tmp_path)
-    assert frame["date"].tolist() == ["2026-07-10", "2026-07-09"]  # 新在前
-    assert frame["kind"].tolist() == ["无操作", "调仓"]
-    assert frame["has_detail"].tolist() == [False, True]
-    assert list_tickets(tmp_path / "nowhere").empty
-
-    orders = read_ticket_orders(tmp_path)
-    assert len(orders) == 1 and orders["code"].iloc[0] == "510300"
-
+def test_sim_run_tables_deduplicate_replayed_rows(tmp_path: Path) -> None:
     # sim runs 增量段拼接 + 整行去重（同日重跑 advance 场景）
     for run_name, rows in (
         ("2026-07-09_100000", [{"date": "2026-07-09", "asset_id": "A", "quantity": 100}]),

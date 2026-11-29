@@ -11,7 +11,8 @@ import pytest
 from src.platform_core.index_valuation import IndexValuationStore
 from src.platform_core.models import PortfolioState, Position
 from src.platform_core.strategies.value_rotation import IndustryValueRotationStrategy
-from src.platform_core.strategy import BUILTIN_STRATEGIES, StrategyContext
+from src.platform_core.strategy import StrategyContext
+from src.platform_core.strategy_registry import BUILTIN_STRATEGIES
 
 
 def _build_store(tmp_path: Path, series: dict[str, list[float]], start: str = "2020-01-01") -> Path:

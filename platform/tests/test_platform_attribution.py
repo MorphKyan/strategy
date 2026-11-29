@@ -17,7 +17,7 @@ from src.platform_core.attribution import (
 )
 from src.platform_core.sim import SimPortfolio
 from src.platform_core.models import PortfolioState, TargetPortfolio
-from src.platform_core.storage import InMemoryStore
+from src.platform_core.storage import SQLiteStore
 from src.platform_core.strategy import RiskParityStrategy
 
 
@@ -68,7 +68,7 @@ def test_sim_portfolio_load_advances_incrementally(tmp_path: Path):
         encoding="utf-8",
     )
 
-    store = InMemoryStore()
+    store = SQLiteStore(":memory:")
     created = SimPortfolio.create_from_checkpoint(checkpoint, config, store, portfolio_id="shadow_x")
     created.advance("2024-01-30")
 
@@ -85,7 +85,7 @@ def test_sim_portfolio_load_advances_incrementally(tmp_path: Path):
 def test_sim_portfolio_load_missing_state_raises(tmp_path: Path):
     config = _sim_config(tmp_path / "data", tmp_path / "sims")
     with pytest.raises(FileNotFoundError, match="portfolio_state"):
-        SimPortfolio.load("nope", config, InMemoryStore())
+        SimPortfolio.load("nope", config, SQLiteStore(":memory:"))
 
 
 def test_sim_runs_in_same_second_preserve_previous_artifacts(tmp_path: Path, monkeypatch):
@@ -101,7 +101,7 @@ def test_sim_runs_in_same_second_preserve_previous_artifacts(tmp_path: Path, mon
     data_dir = tmp_path / "data"
     _write_market_data(data_dir, ["2024-01-29", "2024-01-30"])
     config = _sim_config(data_dir, tmp_path / "sims")
-    portfolio = SimPortfolio("sim", config, InMemoryStore(), PortfolioState(cash=1000), tmp_path / "checkpoint")
+    portfolio = SimPortfolio("sim", config, SQLiteStore(":memory:"), PortfolioState(cash=1000), tmp_path / "checkpoint")
     first = portfolio.advance("2024-01-30")
     before = (first.output_dir / "nav.csv").read_bytes()
     second = portfolio.advance("2024-01-30")
@@ -114,7 +114,7 @@ def test_daily_sim_restarts_match_batch_and_preserve_monthly_schedule(tmp_path: 
     data_dir = tmp_path / "data"
     _write_market_data(data_dir, ["2024-01-29", "2024-01-30", "2024-01-31"])
     config = _sim_config(data_dir, tmp_path / "sims")
-    config["execution"]["slippage_bps"] = 0
+    config["execution"]["slippage"] = {"default_bps": 0}
     config["strategy"] = {
         "strategy_name": "risk_parity", "strategy_version_id": 999,
         "params": {"universe": ["A"], "init_calc_days": 0, "rebalance_frequency": "monthly"},
@@ -123,14 +123,14 @@ def test_daily_sim_restarts_match_batch_and_preserve_monthly_schedule(tmp_path: 
                         lambda self, context, universe: TargetPortfolio({"A": .5}))
     checkpoint = tmp_path / "checkpoint.json"
     checkpoint.write_text(json.dumps(PortfolioState(cash=10000).to_dict()))
-    daily = SimPortfolio.create_from_checkpoint(checkpoint, config, InMemoryStore(), portfolio_id="daily")
+    daily = SimPortfolio.create_from_checkpoint(checkpoint, config, SQLiteStore(":memory:"), portfolio_id="daily")
     daily.advance("2024-01-29")
-    daily = SimPortfolio.load("daily", config, InMemoryStore())
+    daily = SimPortfolio.load("daily", config, SQLiteStore(":memory:"))
     daily.advance("2024-01-30")
     assert not daily.state.pending_intents
-    daily = SimPortfolio.load("daily", config, InMemoryStore())
+    daily = SimPortfolio.load("daily", config, SQLiteStore(":memory:"))
     daily.advance("2024-01-31")
-    batch = SimPortfolio.create_from_checkpoint(checkpoint, config, InMemoryStore(), portfolio_id="batch")
+    batch = SimPortfolio.create_from_checkpoint(checkpoint, config, SQLiteStore(":memory:"), portfolio_id="batch")
     batch.advance("2024-01-31")
     assert daily.state.to_dict() == batch.state.to_dict()
 

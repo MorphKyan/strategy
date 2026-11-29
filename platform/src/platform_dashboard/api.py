@@ -86,11 +86,6 @@ def run_choice(run):
             "scenario": data.infer_slippage_scenario(run.run_id, run.metrics)}
 
 
-@app.get("/api/health")
-def health():
-    return {"ready": (DIST / "index.html").is_file()}
-
-
 @app.get("/api/overview")
 def overview(include_temporary: bool = False):
     strategies = Counter(config.strategy_name for config in data.discover_configs(ROOT))
@@ -280,6 +275,8 @@ def run_detail(id: str, include_temporary: bool = False):
 
 def rebalance(run, asset):
     orders = data.read_run_table(run.path, "orders")
+    if "status" in orders:
+        orders = orders.loc[orders["status"].astype(str).str.upper() == "FILLED"]
     events = data.rebalance_events(orders)
     assets = sorted(orders["asset_id"].dropna().astype(str).unique()) if "asset_id" in orders else []
     selected = asset if asset in assets else next(iter(assets), None)

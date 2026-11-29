@@ -114,7 +114,7 @@ ETF 股息率使用 `data/platform_dividends.csv` 中同一 ETF 的每份分红�
 .\env\Scripts\python.exe platform\scripts\run_sensitivity.py --config configs\domestic_rolling_bond_10y.yaml --end-date 2025-06-30
 .\env\Scripts\python.exe platform\scripts\sync_platform_data.py --config configs\domestic_rolling_bond_10y.yaml
 .\env\Scripts\python.exe platform\scripts\sync_all_market_data.py
-.\env\Scripts\python.exe platform\scripts\get_common_date_range.py --config platform\configs\domestic_rolling_bond_10y.yaml
+.\env\Scripts\python.exe platform\scripts\get_common_date_range.py --config configs\domestic_rolling_bond_10y.yaml
 .\env\Scripts\python.exe platform\scripts\run_sim_portfolio.py --config configs\domestic_rolling_bond_10y.yaml --checkpoint <checkpoint.json> --asof-date <YYYY-MM-DD>
 .\env\Scripts\python.exe platform\scripts\run_dashboard.py
 .\env\Scripts\python.exe platform\scripts\run_live_cycle.py reconcile --config configs\domestic_rolling_bond_10y.yaml --holdings <holdings.csv> --cash <float> [--asof-date YYYY-MM-DD]
@@ -138,7 +138,7 @@ ETF 股息率使用 `data/platform_dividends.csv` 中同一 ETF 的每份分红�
 ## 研究验收规则
 
 - 用户定向研究使用用户指定的窗口，默认运行 `default + stress`；`dynamic_participation` 由用户或流动性研究需要决定。
-- 起点敏感性默认每两个自然月生成一个 `start_date`，候选与基线使用相同窗口。诊断交易日步长需显式指定 `--step`。
+- 起点敏感性默认每个自然月取首个可用交易日作为 `start_date`，候选与基线使用相同窗口。诊断交易日步长需显式指定 `--step`。
 - 自主选题、固定样本划分、候选冻结及独立验收遵循根目录 `.agents/skills/run-autonomous-quant-research/SKILL.md`，不扩展到所有历史分析任务。
 - 标准实验报告提供指标对比及验证范围，取消无调用方且对定向研究强加阈值的自动“接受/继续改进”判断。
 - 报告必须读取实际 artifact，优先读取 `metrics.json`，不能凭记忆推断指标。

@@ -9,7 +9,7 @@ from src.platform_core.data_store import validate_market_dates
 from src.platform_core.engine import PlatformBacktestEngine
 from src.platform_core.execution import ExecutionConfig, ExecutionEngine, FeeProfile
 from src.platform_core.models import Asset, Bar, PortfolioState, TargetPortfolio
-from src.platform_core.storage import InMemoryStore
+from src.platform_core.storage import SQLiteStore
 
 
 def test_unsorted_quotes_do_not_fill_hfq_factors_from_future(tmp_path):
@@ -78,7 +78,7 @@ def test_backtest_rejects_empty_runtime_window_before_writing_results(tmp_path):
               "backtest": {"start_date": "2023-01-01", "end_date": "2023-01-31"},
               "output": {"results_dir": str(tmp_path / "results")}}
     with pytest.raises(ValueError, match="runtime window"):
-        PlatformBacktestEngine(config, InMemoryStore())
+        PlatformBacktestEngine(config, SQLiteStore(":memory:"))
     assert not (tmp_path / "results").exists()
 
 

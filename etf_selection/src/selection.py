@@ -29,6 +29,10 @@ class CandidateData:
     factor_source: str
 
 
+class MarketDataUnavailable(RuntimeError):
+    """Quotes are missing, stale or misaligned and must be synced."""
+
+
 def write_yaml(path: str | Path, payload: dict[str, Any]) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -62,68 +66,69 @@ def first_column(frame: pd.DataFrame, candidates: list[str]) -> str | None:
     return None
 
 
-def load_adjusted_price(data_dir: str | Path, candidate: dict[str, Any], allow_raw_prices: bool = False) -> CandidateData:
-    data_dir = Path(data_dir)
+def read_market_quotes(data_dir: Path, code: str) -> pd.DataFrame:
+    path = data_dir / f"{code}.csv"
+    try:
+        quotes = pd.read_csv(path)
+        close_col = first_column(quotes, PRICE_COLUMNS)
+        if "trade_date" not in quotes or close_col is None:
+            raise ValueError("缺少交易日或收盘价列")
+        quotes["trade_date"] = pd.to_datetime(quotes["trade_date"])
+        quotes = quotes.set_index("trade_date").sort_index()
+        if quotes.index.hasnans or not quotes.index.is_unique:
+            raise ValueError("存在缺失或重复的交易日")
+        quotes["close"] = pd.to_numeric(quotes[close_col], errors="coerce")
+        if not quotes["close"].map(lambda value: math.isfinite(value) and value > 0).all():
+            raise ValueError("收盘价必须为有限正值")
+    except (OSError, ValueError) as exc:
+        raise MarketDataUnavailable(f"无法读取候选行情 {code}: {exc}") from exc
+    return quotes
+
+
+def load_adjusted_price(
+    data_dir: Path, candidate: dict[str, Any], quotes: pd.DataFrame, allow_raw_prices: bool = False,
+) -> CandidateData:
     code = str(candidate["code"])
-    price_path = data_dir / f"{code}.csv"
     factor_path = data_dir / f"{code}_hfq_factor.csv"
-    if not price_path.exists():
-        raise FileNotFoundError(f"missing price file: {price_path}")
-
-    raw = pd.read_csv(price_path)
-    if "trade_date" not in raw.columns:
-        raise ValueError(f"`trade_date` column is required: {price_path}")
-    close_col = first_column(raw, PRICE_COLUMNS)
-    if close_col is None:
-        raise ValueError(f"close column not found: {price_path}")
-
-    raw["trade_date"] = pd.to_datetime(raw["trade_date"])
-    raw = raw.sort_values("trade_date").reset_index(drop=True)
-    if raw["trade_date"].isna().any() or raw["trade_date"].duplicated().any():
-        raise ValueError(f"missing or duplicate trade_date: {price_path}")
-    close = pd.to_numeric(raw[close_col], errors="coerce")
-    if not close.map(lambda value: math.isfinite(value) and value > 0).all():
-        raise ValueError(f"close prices must be finite and positive: {price_path}")
-
-    factor_source = "none"
     if factor_path.exists():
         factor_frame = pd.read_csv(factor_path)
-        if {"trade_date", "hfq_factor"}.issubset(factor_frame.columns):
-            factor_frame["trade_date"] = pd.to_datetime(factor_frame["trade_date"])
-            if factor_frame["trade_date"].isna().any() or factor_frame["trade_date"].duplicated().any():
-                raise ValueError(f"missing or duplicate HFQ factor dates: {factor_path}")
-            factor_map = factor_frame.set_index("trade_date")["hfq_factor"].sort_index().ffill()
-            factor = factor_map.reindex(raw["trade_date"], method="ffill").reset_index(drop=True).fillna(1.0)
-            factor_source = "sidecar_hfq"
-        else:
+        if not {"trade_date", "hfq_factor"}.issubset(factor_frame.columns):
             raise ValueError(f"invalid HFQ factor file: {factor_path}")
+        dates = pd.to_datetime(factor_frame["trade_date"])
+        if dates.isna().any() or dates.duplicated().any():
+            raise ValueError(f"missing or duplicate HFQ factor dates: {factor_path}")
+        factor_map = factor_frame.set_index(dates)["hfq_factor"].sort_index().ffill()
+        factor = factor_map.reindex(quotes.index, method="ffill").fillna(1.0)
+        factor_source = "sidecar_hfq"
     else:
-        factor_col = first_column(raw, ["hfq_factor", "adjust_factor", "qfq_factor"])
+        factor_col = first_column(quotes, ["hfq_factor", "adjust_factor", "qfq_factor"])
         if factor_col:
-            factor = pd.to_numeric(raw[factor_col], errors="coerce").ffill().fillna(1.0)
+            factor = pd.to_numeric(quotes[factor_col], errors="coerce").ffill().fillna(1.0)
             factor_source = factor_col
         elif allow_raw_prices:
-            factor = 1.0
+            factor = pd.Series(1.0, index=quotes.index)
             factor_source = "raw"
         else:
             raise FileNotFoundError(f"missing HFQ factor file: {factor_path}")
 
-    amount_col = first_column(raw, ["amount", "turnover"])
-    volume_col = first_column(raw, ["volume", "vol"])
-    amount = pd.to_numeric(raw[amount_col], errors="coerce").fillna(0.0) if amount_col else pd.Series(0.0, index=raw.index)
-    volume = pd.to_numeric(raw[volume_col], errors="coerce").fillna(0.0) if volume_col else pd.Series(0.0, index=raw.index)
-    for field, values in (("amount", amount), ("volume", volume)):
+    liquidity = {}
+    for field, names in (("amount", ["amount", "turnover"]), ("volume", ["volume", "vol"])):
+        column = first_column(quotes, names)
+        values = pd.to_numeric(quotes[column], errors="coerce").fillna(0.0) if column else pd.Series(0.0, index=quotes.index)
         if (values < 0).any() or not values.map(math.isfinite).all():
-            raise ValueError(f"{field} must be finite and nonnegative: {price_path}")
+            raise ValueError(f"{field} must be finite and nonnegative: {code}")
+        liquidity[field] = values.rename(code)
 
     factor = pd.to_numeric(factor, errors="raise")
-    if not pd.Series(factor).map(lambda value: math.isfinite(value) and value > 0).all():
-        raise ValueError(f"HFQ factors must be finite and positive: {price_path}")
-    adjusted_values = close.to_numpy() * pd.Series(factor).to_numpy()
-    adjusted = pd.Series(adjusted_values, index=raw["trade_date"], name=code).sort_index().dropna()
-    amount = pd.Series(amount.to_numpy(), index=raw["trade_date"], name=code).sort_index().reindex(adjusted.index).fillna(0.0)
-    volume = pd.Series(volume.to_numpy(), index=raw["trade_date"], name=code).sort_index().reindex(adjusted.index).fillna(0.0)
-    return CandidateData(meta=dict(candidate), price=adjusted, amount=amount, volume=volume, factor_source=factor_source)
+    if not factor.map(lambda value: math.isfinite(value) and value > 0).all():
+        raise ValueError(f"HFQ factors must be finite and positive: {factor_path}")
+    adjusted = quotes["close"] * factor
+    if not adjusted.map(lambda value: math.isfinite(value) and value > 0).all():
+        raise ValueError(f"Adjusted prices must be finite and positive: {code}")
+    return CandidateData(
+        meta=dict(candidate), price=adjusted.rename(code), amount=liquidity["amount"], volume=liquidity["volume"],
+        factor_source=factor_source,
+    )
 
 
 def load_observable_premium(data_dir: str | Path, code: str, asof: pd.Timestamp) -> pd.DataFrame:
@@ -170,29 +175,34 @@ def pair_values(matrix: pd.DataFrame) -> pd.Series:
 def screen_sleeves(config: dict[str, Any], allow_raw_prices: bool = False) -> tuple[pd.DataFrame, dict[str, pd.DataFrame], dict[str, CandidateData]]:
     selection = config.get("selection", {})
     paths = config.get("paths", {})
-    data_dir = paths.get("data_dir", "platform/data")
+    data_dir = Path(paths.get("data_dir", "platform/data"))
     min_history_years = float(selection.get("min_history_years", 3))
     train_end, test_start = sample_split(config)
-    qdii_codes = {str(item["code"]) for item in config.get("candidates", []) if item.get("include", True)
-                 and (item.get("sleeve") == "qdii" or str(item["code"]).startswith("513")
-                      or str(item["code"]) in {"159920", "159941"})}
+    enabled = [item for item in config.get("candidates", []) if item.get("include", True)]
+    quotes_by_code = {}
+    latest_dates = {}
+    today = pd.Timestamp(date.today())
+    oldest_allowed = today - pd.Timedelta(days=7)
+    for item in enabled:
+        code = str(item["code"])
+        if code in quotes_by_code:
+            raise ValueError(f"重复的启用候选代码: {code}")
+        quotes = read_market_quotes(data_dir, code)
+        latest = quotes.index.max()
+        if pd.isna(latest) or latest < oldest_allowed or latest > today:
+            raise MarketDataUnavailable(f"行情过期或无有效行情，需同步全部候选后重试: {code}={latest}")
+        quotes_by_code[code] = quotes
+        latest_dates[code] = latest
+    if len(set(latest_dates.values())) > 1:
+        raise MarketDataUnavailable(f"候选行情未对齐，需同步全部候选后重试: {latest_dates}")
+
     candidates: dict[str, CandidateData] = {}
     rows: list[dict[str, Any]] = []
-    latest_dates: dict[str, pd.Timestamp] = {}
-    oldest_allowed = pd.Timestamp(date.today()) - pd.Timedelta(days=7)
-
-    for item in config.get("candidates", []):
-        if not item.get("include", True):
-            continue
+    for item in enabled:
         code = str(item["code"])
+        is_qdii = item.get("sleeve") == "qdii" or code.startswith("513") or code in {"159920", "159941"}
         try:
-            data = load_adjusted_price(data_dir, item, allow_raw_prices=allow_raw_prices)
-            latest = data.price.index.max()
-            if pd.isna(latest) or latest < oldest_allowed or latest > pd.Timestamp(date.today()):
-                raise RuntimeError(f"行情过期或无有效行情，需同步全部候选后重试: {code}={latest}")
-            latest_dates[code] = latest
-            if len(set(latest_dates.values())) != 1:
-                raise RuntimeError(f"候选行情未对齐，需同步全部候选后重试: {latest_dates}")
+            data = load_adjusted_price(data_dir, item, quotes_by_code.pop(code), allow_raw_prices=allow_raw_prices)
             train_price = data.price.loc[:train_end]
             train_amount = data.amount.loc[:train_end]
             train_volume = data.volume.loc[:train_end]
@@ -205,8 +215,8 @@ def screen_sleeves(config: dict[str, Any], allow_raw_prices: bool = False) -> tu
             eligible = history_years >= min_history_years
             reason = "" if eligible else f"history_years<{min_history_years}"
 
-            premium_metrics = {"is_qdii": code in qdii_codes, "premium_std": None, "expense_ratio": None}
-            if code in qdii_codes:
+            premium_metrics = {"is_qdii": is_qdii, "premium_std": None, "expense_ratio": None}
+            if is_qdii:
                 history = load_observable_premium(data_dir, code, train_end)
                 market_price = data.price.reindex(history.index)
                 if market_price.isna().any():
@@ -235,8 +245,8 @@ def screen_sleeves(config: dict[str, Any], allow_raw_prices: bool = False) -> tu
                     "subtype": item.get("subtype", ""),
                     "start_date": train_price.index.min().strftime("%Y-%m-%d") if observations else None,
                     "end_date": train_price.index.max().strftime("%Y-%m-%d") if observations else None,
-                    "full_start_date": data.price.index.min().strftime("%Y-%m-%d") if len(data.price) else None,
-                    "full_end_date": data.price.index.max().strftime("%Y-%m-%d") if len(data.price) else None,
+                    "full_start_date": data.price.index[0].strftime("%Y-%m-%d"),
+                    "full_end_date": latest_dates[code].strftime("%Y-%m-%d"),
                     "train_end_date": train_end.strftime("%Y-%m-%d"),
                     "test_start_date": test_start.strftime("%Y-%m-%d"),
                     "observations": observations,
@@ -259,7 +269,7 @@ def screen_sleeves(config: dict[str, Any], allow_raw_prices: bool = False) -> tu
                     "name": item.get("name", code),
                     "asset_type": item.get("asset_type", "etf"),
                     "sleeve": item.get("sleeve", ""),
-                    "is_qdii": code in qdii_codes,
+                    "is_qdii": is_qdii,
                     "subtype": item.get("subtype", ""),
                     "eligible": False,
                     "reject_reason": str(exc),
@@ -273,7 +283,7 @@ def screen_sleeves(config: dict[str, Any], allow_raw_prices: bool = False) -> tu
         frame["sleeve_score"] = 0.0
         return frame, {}, candidates
 
-    eligible_frame = frame[frame["eligible"] == True].copy()
+    eligible_frame = frame.loc[frame["eligible"]]
     sleeve_corrs: dict[str, pd.DataFrame] = {}
     frame["peer_representative_corr"] = 0.0
     for sleeve, group in eligible_frame.groupby("sleeve"):
@@ -293,7 +303,7 @@ def screen_sleeves(config: dict[str, Any], allow_raw_prices: bool = False) -> tu
     frame["representative_corr_score"] = frame["peer_representative_corr"].fillna(0).clip(0, 1)
     frame["data_quality_score"] = (1 - frame["suspension_ratio"].fillna(1)).clip(0, 1)
     frame["volatility_sanity_score"] = 0.0
-    for sleeve, group in frame[frame["eligible"] == True].groupby("sleeve"):
+    for _, group in eligible_frame.groupby("sleeve"):
         median_vol = group["annualized_volatility"].replace(0, pd.NA).dropna().median()
         if pd.isna(median_vol) or median_vol <= 0:
             frame.loc[group.index, "volatility_sanity_score"] = 1.0
@@ -311,7 +321,7 @@ def screen_sleeves(config: dict[str, Any], allow_raw_prices: bool = False) -> tu
         + float(weights.get("volatility_sanity", 0.15)) * frame["volatility_sanity_score"]
     )
     
-    qdii_mask = (frame["sleeve"] == "qdii") & (frame["eligible"] == True)
+    qdii_mask = (frame["sleeve"] == "qdii") & frame["eligible"]
     if qdii_mask.any():
         qdii_group = frame[qdii_mask].copy()
         cost_score = 1.0 - normalize(qdii_group["expense_ratio"])
@@ -333,7 +343,7 @@ def screen_sleeves(config: dict[str, Any], allow_raw_prices: bool = False) -> tu
         )
         frame.loc[qdii_mask, "sleeve_score"] = sleeve_score
 
-    frame.loc[frame["eligible"] != True, "sleeve_score"] = 0.0
+    frame.loc[~frame["eligible"], "sleeve_score"] = 0.0
     return frame.sort_values(["sleeve", "sleeve_score"], ascending=[True, False]), sleeve_corrs, candidates
 
 

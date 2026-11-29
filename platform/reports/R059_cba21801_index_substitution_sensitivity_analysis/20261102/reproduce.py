@@ -40,7 +40,6 @@ def initialize(source):
 def run_case(task):
     from src.platform_core.engine import PlatformBacktestEngine
     from src.platform_core.slippage import apply_slippage_scenario
-    from src.platform_core.storage import InMemoryStore
 
     config = copy.deepcopy(task["config"])
     config["data"] = {"data_dir": str(PLATFORM / "data"), "fetch": False}
@@ -51,7 +50,14 @@ def run_case(task):
     config = apply_slippage_scenario(config, task["scenario"])
     row = {k: task[k] for k in ("id", "variant", "revision", "phase", "start", "end", "scenario")}
     try:
-        store = InMemoryStore()
+        if task["revision"] == "current":
+            from src.platform_core.storage import SQLiteStore
+
+            store = SQLiteStore(":memory:")
+        else:
+            from src.platform_core.storage import InMemoryStore
+
+            store = InMemoryStore()
         try:
             result = PlatformBacktestEngine(config, store, output_dir=task["raw"]).run()
         finally:

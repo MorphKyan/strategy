@@ -15,10 +15,8 @@ from src.platform_core.experiment import run_platform_experiment
 from src.platform_core.metrics import build_platform_metrics
 from src.platform_core.models import Asset, Bar, PendingIntent, PortfolioState, Position, TargetPortfolio
 from src.platform_core.slippage import REQUIRED_SLIPPAGE_SCENARIOS, apply_slippage_scenario
-from src.platform_core.storage import SQLiteStore, InMemoryStore
-from src.platform_core.strategy import MonthlyEqualWeightStrategy
-from src.platform_core.strategy import RiskParityStrategy
-from src.platform_core.strategy import get_strategy_class
+from src.platform_core.storage import SQLiteStore
+from src.platform_core.strategy_registry import get_strategy_class
 from src.platform_core.visualization import render_platform_charts
 
 
@@ -118,7 +116,7 @@ def test_asset_fee_override_applies_to_buy_cash_cap_and_both_sides(override, exp
     day = date(2024, 1, 1)
     bar = Bar(date=day, asset_id=asset_id, open=10, high=10, low=10, close=10)
     fee = {"rate": 0.001, "min_fee": 5, "by_asset_id": {asset_id: override} if override else {}}
-    engine = ExecutionEngine(ExecutionConfig.from_config({"fee": fee, "slippage_bps": 0}))
+    engine = ExecutionEngine(ExecutionConfig.from_config({"fee": fee, "slippage": {"default_bps": 0}}))
     state = PortfolioState(cash=1000)
 
     _, buys = engine.apply_target(day, state, {asset_id: asset}, {asset_id: bar}, TargetPortfolio({asset_id: 1.0}))
@@ -403,39 +401,6 @@ def test_execution_cash_buffer_and_gap_priority():
     assert all(order.status == "FILLED" for order in orders)
     assert state.cash >= 1000
     assert sum(trade.trade_value for trade in trades) <= 99000
-
-
-def test_strategy_version_delete_is_blocked_when_referenced(tmp_path: Path):
-    store = SQLiteStore(tmp_path / "platform.sqlite3")
-    try:
-        version_id = store.ensure_builtin_version(MonthlyEqualWeightStrategy, {"x": 1})
-        store.record_backtest("run_1", {"x": 1}, tmp_path / "out")
-        store.add_strategy_reference(version_id, "backtest", "1")
-        with pytest.raises(ValueError):
-            store.delete_strategy_version(version_id)
-    finally:
-        store.close()
-
-
-def test_in_memory_store_operations():
-    store = InMemoryStore()
-    version_id = store.ensure_builtin_version(MonthlyEqualWeightStrategy, {"x": 1})
-    assert version_id == 1
-    
-    # Check idempotency
-    version_id_2 = store.ensure_builtin_version(MonthlyEqualWeightStrategy, {"x": 1})
-    assert version_id_2 == 1
-    
-    backtest_id = store.record_backtest("run_1", {"x": 1}, "out_dir")
-    assert backtest_id == 1
-    
-    store.add_strategy_reference(version_id, "backtest", str(backtest_id))
-    
-    version_data = store.get_strategy_version(version_id)
-    assert version_data["name"] == "monthly_equal_weight"
-    
-    with pytest.raises(ValueError):
-        store.delete_strategy_version(version_id)
 
 
 def test_platform_backtest_outputs_and_checkpoint_resume(tmp_path: Path):

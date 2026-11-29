@@ -114,12 +114,12 @@ def test_sleeve_screening_and_platform_config_generation(tmp_path: Path, monkeyp
     assert "研究模拟（含不可交易指数）" in (tmp_path / "report/report.md").read_text(encoding="utf-8")
 
 
-def test_screening_reports_missing_candidates_without_crashing(tmp_path: Path):
+def test_screening_requires_quotes_for_every_enabled_candidate(tmp_path: Path, monkeypatch):
     config = config_for(tmp_path, tmp_path / "base.yaml", tmp_path / "generated")
-    ranking, correlations, candidates = screen_sleeves(config)
-    assert not ranking["eligible"].any()
-    assert (ranking["sleeve_score"] == 0).all()
-    assert not correlations and not candidates
+    write_market_data(tmp_path, "G", [10, 11, 12])
+    monkeypatch.setattr(selection, "date", SimpleNamespace(today=lambda: pd.Timestamp("2020-01-03").date()))
+    with pytest.raises(selection.MarketDataUnavailable, match="无法读取候选行情 E"):
+        screen_sleeves(config)
 
 
 @pytest.mark.parametrize("field", ["amount", "volume"])
@@ -131,7 +131,7 @@ def test_bad_liquidity_rejects_candidate_at_loading(tmp_path, field, value):
     frame[field] = value
     frame.to_csv(path, index=False)
     with pytest.raises(ValueError, match=field):
-        selection.load_adjusted_price(tmp_path, {"code": "A"})
+        selection.load_adjusted_price(tmp_path, {"code": "A"}, selection.read_market_quotes(tmp_path, "A"))
 
 
 def test_generated_yaml_and_reports_do_not_overwrite_existing_artifacts(tmp_path):
@@ -187,5 +187,7 @@ def test_unaligned_candidate_dates_stop_screening(tmp_path, monkeypatch):
     write_market_data(tmp_path, "G", [10, 11, 12])
     write_market_data(tmp_path, "E", [10, 11])
     monkeypatch.setattr(selection, "date", SimpleNamespace(today=lambda: pd.Timestamp("2020-01-06").date()))
-    with pytest.raises(RuntimeError, match="未对齐"):
-        screen_sleeves(config_for(tmp_path, tmp_path / "base.yaml", tmp_path / "generated"))
+    config = config_for(tmp_path, tmp_path / "base.yaml", tmp_path / "generated")
+    config["candidates"] = config["candidates"][:2]
+    with pytest.raises(selection.MarketDataUnavailable, match="未对齐"):
+        screen_sleeves(config)

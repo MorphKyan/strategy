@@ -6,7 +6,8 @@ import pandas as pd
 import pytest
 
 from src.platform_core.models import Asset, Bar, PortfolioState, Position
-from src.platform_core.strategy import BUILTIN_STRATEGIES, StrategyContext
+from src.platform_core.strategy import StrategyContext
+from src.platform_core.strategy_registry import BUILTIN_STRATEGIES
 from src.platform_core.strategies.rotation import IndustryMomentumRotationStrategy
 
 UNIVERSE = ["A", "B", "C", "D", "E", "F"]

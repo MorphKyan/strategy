@@ -69,6 +69,9 @@ class ExecutionConfig:
 
     @classmethod
     def from_config(cls, config: dict[str, Any], *, price_field: str | None = None) -> "ExecutionConfig":
+        obsolete = config.keys() & {"slippage_bps", "qdii_commodity_slippage_bps"}
+        if obsolete:
+            raise ValueError(f"Use execution.slippage for slippage settings: {', '.join(sorted(obsolete))}")
         fee = config.get("fee", {})
         fee_profile = FeeProfile(rate=float(fee.get("rate", 0.0002)), min_fee=float(fee.get("min_fee", 0.0)))
         fee_overrides = fee.get("by_asset_id", {})
@@ -91,10 +94,8 @@ class ExecutionConfig:
             cash_buffer_pct=float(config.get("cash_buffer_pct", 0.0)),
             skip_below_lot=bool(config.get("skip_below_lot", True)),
             order_priority=config.get("order_priority", "asset_id"),
-            slippage_bps=float(slippage.get("default_bps", config.get("slippage_bps", 2.0))),
-            qdii_commodity_slippage_bps=float(
-                slippage.get("qdii_commodity_bps", config.get("qdii_commodity_slippage_bps", 6.0))
-            ),
+            slippage_bps=float(slippage.get("default_bps", 2.0)),
+            qdii_commodity_slippage_bps=float(slippage.get("qdii_commodity_bps", 6.0)),
             slippage_by_asset_id=slippage.get("asset_bps"),
             slippage_by_code=slippage.get("code_bps"),
             participation_impact=slippage.get("participation_impact"),

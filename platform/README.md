@@ -1,6 +1,6 @@
 # Retail Backtest Platform
 
-This directory contains the newer daily event-driven platform runtime. It is separate from the original risk-parity research system under `research/`.
+This directory contains the daily event-driven backtest, simulated portfolio, live-planning, and dashboard runtime.
 
 ## Directory Map
 
@@ -67,7 +67,8 @@ All generated markdown reports should be written in Chinese. Keep exact config p
 ## 研究验证规则
 
 - 用户定向研究使用用户指定的窗口；回测、实验和敏感性命令默认 `standard`，运行 `default + stress` 两个场景。
-- 起点敏感性默认每两个自然月生成一个起点；`--step` 只用于明确指定的交易日步长诊断，`--start-date` 和 `--end-date` 限定运行窗口。
+- 起点敏感性默认每个自然月取首个可用交易日作为起点。`--step` 用于按交易日步长诊断，`--start-date` 和 `--end-date` 限定运行窗口。
+- 固定滑点参数统一写在 `execution.slippage` 下，普通资产使用 `default_bps`，QDII 与商品资产使用 `qdii_commodity_bps`。
 - 自主选题与候选验收遵循根目录 `.agents/skills/run-autonomous-quant-research/SKILL.md`；`--slippage-scenario all` 显式运行三个执行场景。定向研究不自动套用自主研究样本划分或验收阈值。
 - 对比报告展示实际指标及验证范围，候选结论依据所选研究流程、成本场景与敏感性证据判断。
 
@@ -87,7 +88,6 @@ All generated markdown reports should be written in Chinese. Keep exact config p
 - Research-grade metrics: annualized return, volatility, max drawdown, Sharpe, turnover, trade/order counts, rejection counts, pending-intent pressure, and cash drag.
 - CSV-only visualization module for NAV/drawdown, position weights, cash/pending-intent effects, and rejected-order reasons.
 - Local dashboard with seven pages covering portfolio snapshots, market data, run analysis, comparison of two to eight runs, and strategy configs.
-- 起点敏感性使用每两个自然月一个起点；样本窗口由本次研究模式和运行参数决定，诊断可显式指定交易日步长。
 - HFQ validation against the old research data chain.
 
 ## Archive Structure

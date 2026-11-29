@@ -512,13 +512,11 @@ def build_weighted_portfolio(histories: dict[str, pd.DataFrame], weights: dict[s
     return normalized.rename_axis("date").reset_index()
 
 
-def rebalance_events(orders: pd.DataFrame) -> pd.DataFrame:
+def rebalance_events(filled: pd.DataFrame) -> pd.DataFrame:
     """Aggregate filled orders into signal/execution-date rebalance events."""
-    if orders.empty or "date" not in orders:
+    if filled.empty or "date" not in filled:
         return pd.DataFrame()
-    frame = orders.copy()
-    if "status" in frame:
-        frame = frame[frame["status"].astype(str).str.upper() == "FILLED"]
+    frame = filled.copy()
     frame["date"] = pd.to_datetime(frame["date"], errors="coerce")
     if "signal_date" in frame:
         frame["signal_date"] = pd.to_datetime(frame["signal_date"], errors="coerce")
@@ -797,45 +795,6 @@ def nav_summary_metrics(nav: pd.DataFrame, min_annualize_obs: int = 20) -> dict[
         if volatility > 0:
             out["sharpe_ratio"] = float(daily.mean() * 252 / volatility)
     return out
-
-
-def list_tickets(portfolio_dir: Path) -> pd.DataFrame:
-    """全部下单票列表（新在前）：date, kind（调仓/无操作）, summary（正文首行）。"""
-    tickets_dir = portfolio_dir / "tickets"
-    if not tickets_dir.exists():
-        return pd.DataFrame()
-    rows: list[dict[str, Any]] = []
-    for txt_path in sorted(tickets_dir.glob("ticket_*.txt"), reverse=True):
-        try:
-            first_line = txt_path.read_text(encoding="utf-8").strip().splitlines()[0]
-        except (OSError, IndexError):
-            continue
-        rows.append(
-            {
-                "date": txt_path.stem.removeprefix("ticket_"),
-                "kind": "无操作" if "无操作" in first_line else "调仓",
-                "summary": first_line,
-                "has_detail": txt_path.with_suffix(".csv").exists(),
-            }
-        )
-    return pd.DataFrame(rows)
-
-
-def read_ticket_orders(portfolio_dir: Path) -> pd.DataFrame:
-    """拼接全部 ticket_*.csv 调仓明细，按日期倒序（live 组合的"订单历史"）。"""
-    parts: list[pd.DataFrame] = []
-    for path in sorted((portfolio_dir / "tickets").glob("ticket_*.csv")) if (portfolio_dir / "tickets").exists() else []:
-        try:
-            if path.stat().st_size:
-                parts.append(pd.read_csv(path, dtype={"code": str}))
-        except (OSError, pd.errors.EmptyDataError, pd.errors.ParserError):
-            continue
-    if not parts:
-        return pd.DataFrame()
-    frame = pd.concat(parts, ignore_index=True)
-    if "date" in frame:
-        frame = frame.sort_values("date", ascending=False)
-    return frame.reset_index(drop=True)
 
 
 def read_live_executions(portfolio_dir: Path) -> pd.DataFrame:

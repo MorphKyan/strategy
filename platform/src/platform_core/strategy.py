@@ -1074,25 +1074,6 @@ class ClusterRepresentativeDampedRiskParityStrategy(RiskParityLWCovStrategy):
         return target
 
 
-BUILTIN_STRATEGIES: dict[str, type[Strategy]] = {
-    MonthlyEqualWeightStrategy.name: MonthlyEqualWeightStrategy,
-    RiskParityStrategy.name: RiskParityStrategy,
-    RiskParityEWMAStrategy.name: RiskParityEWMAStrategy,
-    RiskParityEWMADrawdownRecoveryStrategy.name: RiskParityEWMADrawdownRecoveryStrategy,
-    RiskParityLWCovStrategy.name: RiskParityLWCovStrategy,
-    HierarchicalRiskParityStrategy.name: HierarchicalRiskParityStrategy,
-    RiskParityCVaRDynamicBudgetStrategy.name: RiskParityCVaRDynamicBudgetStrategy,
-    AdaptiveRiskDeviationVolatilityTriggeredStrategy.name: AdaptiveRiskDeviationVolatilityTriggeredStrategy,
-    ClusterRepresentativeDampedRiskParityStrategy.name: ClusterRepresentativeDampedRiskParityStrategy,
-}
-
-
-def get_strategy_class(name: str) -> type[Strategy]:
-    try:
-        return BUILTIN_STRATEGIES[name]
-    except KeyError as exc:
-        raise ValueError(f"Unknown platform strategy: {name}") from exc
-
 class RiskParityGerberStrategy(RiskParityLWCovStrategy):
     """
     基于 Gerber 稳健统计量相关性过滤的风险平价策略 (RiskParityGerberStrategy)
@@ -1174,9 +1155,6 @@ class RiskParityGerberStrategy(RiskParityLWCovStrategy):
             
         return TargetPortfolio({asset_id: float(weights[idx]) for idx, asset_id in enumerate(universe)})
 
-BUILTIN_STRATEGIES[RiskParityGerberStrategy.name] = RiskParityGerberStrategy
-
-
 class RiskParityEWMACovStrategy(RiskParityLWCovStrategy):
     """
     基于 EWMA 指数加权全协方差矩阵的风险平价策略 (RiskParityEWMACovStrategy)
@@ -1239,38 +1217,3 @@ class RiskParityEWMACovStrategy(RiskParityLWCovStrategy):
             weights = np.ones(N) / N
 
         return TargetPortfolio({asset_id: float(weights[idx]) for idx, asset_id in enumerate(universe)})
-
-
-BUILTIN_STRATEGIES[RiskParityEWMACovStrategy.name] = RiskParityEWMACovStrategy
-
-# 扩展策略统一放在 strategies/ 包内（蓝图 C1 规范），在此 import 并注册
-from src.platform_core.strategies.fixed_weight import FixedWeightThresholdStrategy  # noqa: E402
-from src.platform_core.strategies.expected_shortfall import (  # noqa: E402
-    RiskParityExpectedShortfallFixedBudgetStrategy,
-)
-from src.platform_core.strategies.macro_factor_es import (  # noqa: E402
-    RiskParityMacroFactorStrategy,
-)
-
-BUILTIN_STRATEGIES[FixedWeightThresholdStrategy.name] = FixedWeightThresholdStrategy
-BUILTIN_STRATEGIES[
-    RiskParityExpectedShortfallFixedBudgetStrategy.name
-] = RiskParityExpectedShortfallFixedBudgetStrategy
-BUILTIN_STRATEGIES[
-    RiskParityMacroFactorStrategy.name
-] = RiskParityMacroFactorStrategy
-
-# strategies/rotation.py（R039 行业动量轮动）为 research-only，验收 Failed 后
-# 按 Hard Rule 3 撤销注册；复研时 import IndustryMomentumRotationStrategy 并在此注册。
-
-# strategies/value_rotation.py（R049 行业估值分位轮动，左侧价值）同为 research-only，
-# 验收 Failed（2026-07-25，冻结样本累计跑输基线 29.29pp，败因价值陷阱）后按
-# Hard Rule 3 撤销注册；结论见 reports/R049_value_rotation/20261101/report.md。
-
-# strategies/premium_gated_satellite.py（R056 QDII 溢价闸门卫星）同为 research-only，
-# 验收 Failed（2026-07-30：训练段年化换手由无闸门的 9.34% 暴增至 135.41%、交易数 28→146，
-# 远超 30% 红线；最大回撤反而由 -12.99% 恶化到 -16.28%，收益无提升）。
-# 败因：premium_cap=0.02 恰落在溢价分布众数区（训练段 78 个月里 (1%,2%] 10 个月、
-# (2%,3%] 12 个月），二值闸门在阈值上反复穿越，78 个月翻转 26 次。
-# 按 Hard Rule 3 撤销注册；结论见 reports/R056-B_premium_gated_satellite/20261101/report.md。
-# 数据链 `etf_premium.py` 与 `scripts/fetch_etf_nav.py` 保留（通用能力，非本策略专属）。

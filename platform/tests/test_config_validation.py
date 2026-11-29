@@ -4,7 +4,7 @@ import pandas as pd
 from src.platform_core.data_store import assets_from_config
 from src.platform_core.engine import PlatformBacktestEngine, load_strategy_config
 from src.platform_core.execution import ExecutionConfig, FeeProfile
-from src.platform_core.storage import InMemoryStore
+from src.platform_core.storage import SQLiteStore
 
 
 @pytest.mark.parametrize("field,value", [("asset_id", "A"), ("code", "AAA")])
@@ -29,6 +29,11 @@ def test_invalid_lot_size_is_not_silently_rounded_or_replaced(lot):
 def test_invalid_execution_settings_fail_before_they_change_cash_or_fill_prices(kwargs):
     with pytest.raises(ValueError):
         ExecutionConfig(fee_profile=FeeProfile(), **kwargs)
+
+
+def test_flat_slippage_setting_cannot_silently_change_execution_costs():
+    with pytest.raises(ValueError, match=r"execution\.slippage"):
+        ExecutionConfig.from_config({"slippage_bps": 0})
 
 
 @pytest.mark.parametrize("params", [None, ["A"], {"universe": ["A", "A"]}, {"universe": "A"}])
@@ -56,5 +61,5 @@ def test_bad_initial_positions_fail_before_backtest_artifacts_are_written(tmp_pa
               "portfolio": {"initial_cash": 1000, "initial_positions": positions},
               "output": {"results_dir": str(tmp_path / "runs")}}
     with pytest.raises(ValueError):
-        PlatformBacktestEngine(config, InMemoryStore()).run()
+        PlatformBacktestEngine(config, SQLiteStore(":memory:")).run()
     assert not (tmp_path / "runs").exists()

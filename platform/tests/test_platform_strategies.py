@@ -15,8 +15,8 @@ from src.platform_core.strategy import (
     RiskParityEWMADrawdownRecoveryStrategy,
     Strategy,
     StrategyContext,
-    get_strategy_class,
 )
+from src.platform_core.strategy_registry import get_strategy_class
 from src.platform_core.strategies.fixed_weight import FixedWeightThresholdStrategy
 
 
