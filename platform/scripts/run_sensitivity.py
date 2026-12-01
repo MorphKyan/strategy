@@ -24,12 +24,6 @@ from src.platform_core.storage import InMemoryStore, SQLiteStore
 from src.platform_core.visualization import render_sensitivity_charts
 
 
-def set_start_date(config: dict, start_date: str) -> dict:
-    runtime = apply_runtime_dates(config, start_date=start_date)
-    runtime.setdefault("platform", {})["run_name"] = f"{runtime.get('platform', {}).get('run_name', strategy_name(runtime))}_start_{start_date.replace('-', '')}"
-    return runtime
-
-
 def calendar_for_config(config: dict) -> list[str]:
     data_config = config.get("data", {})
     backtest = config.get("backtest") or {}
@@ -92,13 +86,9 @@ def main() -> int:
     base_config = apply_runtime_dates(yaml.safe_load(config_path.read_text(encoding="utf-8")),
                                       start_date=args.start_date, end_date=args.end_date)
     name = strategy_name(base_config)
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-    report_dir = report_root / name / timestamp
-    raw_dir = raw_root / name / timestamp
-    report_dir.mkdir(parents=True, exist_ok=False)
-    raw_dir.mkdir(parents=True, exist_ok=False)
-
     calendar = calendar_for_config(base_config)
+    if not calendar:
+        parser.error("所选窗口内没有可用的共同交易日。")
     if args.step is not None:
         dates = calendar[::args.step]
         spacing_label = f"每 {args.step} 个可用交易日取一个起点"
@@ -106,6 +96,12 @@ def main() -> int:
         monthly_starts = [next(days) for _, days in groupby(calendar, key=lambda day: day[:7])]
         dates = monthly_starts[::args.calendar_month_step]
         spacing_label = f"每 {args.calendar_month_step} 个有数据的月份取该月首个可用交易日"
+
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    report_dir = report_root / name / timestamp
+    raw_dir = raw_root / name / timestamp
+    report_dir.mkdir(parents=True, exist_ok=False)
+    raw_dir.mkdir(parents=True, exist_ok=False)
     rows = []
     enable_db = (base_config.get("backtest") or {}).get("enable_database", False)
     store = SQLiteStore(db_path) if enable_db else InMemoryStore()
@@ -114,7 +110,9 @@ def main() -> int:
         for scenario in scenario_names:
             scenario_config = apply_slippage_scenario(base_config, scenario)
             for start_date in dates:
-                runtime_config = set_start_date(scenario_config, start_date)
+                runtime_config = apply_runtime_dates(scenario_config, start_date=start_date)
+                platform = runtime_config["platform"]
+                platform["run_name"] += f"_start_{start_date.replace('-', '')}"
                 run = run_backtest(runtime_config, "sensitivity", store, raw_dir / scenario / start_date, render_charts=args.charts)
                 row = {"slippage_scenario": scenario, "start_date": start_date, "run_id": run.run_id, "raw_path": str(run.output_dir)}
                 for key in [

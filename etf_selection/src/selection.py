@@ -51,8 +51,8 @@ def sample_split(config: dict[str, Any]) -> tuple[pd.Timestamp, pd.Timestamp]:
     selection = config.get("selection", {})
     train_end = pd.Timestamp(selection.get("train_end_date", DEFAULT_TRAIN_END_DATE))
     test_start = pd.Timestamp(selection.get("test_start_date", DEFAULT_TEST_START_DATE))
-    if test_start <= train_end:
-        raise ValueError("selection.test_start_date must be later than selection.train_end_date.")
+    if pd.isna(train_end) or pd.isna(test_start) or test_start <= train_end:
+        raise ValueError("selection requires dates with test_start_date later than train_end_date.")
     return train_end, test_start
 
 
@@ -180,24 +180,6 @@ def normalize(values: pd.Series) -> pd.Series:
     return (values - min_value) / (max_value - min_value)
 
 
-def corr_matrix(price_frame: pd.DataFrame) -> pd.DataFrame:
-    returns = price_frame.sort_index().pct_change().dropna(how="any")
-    if returns.empty:
-        return pd.DataFrame(index=price_frame.columns, columns=price_frame.columns, dtype=float)
-    return returns.corr()
-
-
-def pair_values(matrix: pd.DataFrame) -> pd.Series:
-    if matrix.empty or len(matrix.columns) <= 1:
-        return pd.Series(dtype=float)
-    mask = ~pd.DataFrame(
-        [[left == right for right in matrix.columns] for left in matrix.index],
-        index=matrix.index,
-        columns=matrix.columns,
-    )
-    return matrix.where(mask).stack()
-
-
 def screen_sleeves(config: dict[str, Any], allow_raw_prices: bool = False) -> tuple[pd.DataFrame, dict[str, pd.DataFrame], dict[str, CandidateData]]:
     selection = config.get("selection", {})
     paths = config.get("paths", {})
@@ -293,24 +275,18 @@ def screen_sleeves(config: dict[str, Any], allow_raw_prices: bool = False) -> tu
     eligible_frame = frame.loc[frame["eligible"]]
     sleeve_corrs: dict[str, pd.DataFrame] = {}
     frame["peer_representative_corr"] = 0.0
+    frame["volatility_sanity_score"] = 0.0
     for sleeve, group in eligible_frame.groupby("sleeve"):
         codes = group["code"].tolist()
         prices = pd.concat([candidates[code].price.loc[:train_end] for code in codes], axis=1, join="inner")
-        matrix = corr_matrix(prices)
+        matrix = prices.pct_change().dropna().corr()
         sleeve_corrs[str(sleeve)] = matrix
-        for code in codes:
-            if len(codes) == 1:
-                peer_corr = 1.0
-            else:
-                peer_corr = float(matrix[code].drop(index=code).abs().mean())
-            frame.loc[frame["code"] == code, "peer_representative_corr"] = peer_corr
-
-    frame["history_score"] = frame["history_years"].fillna(0).clip(upper=10) / 10
-    frame["liquidity_score"] = normalize(frame["avg_amount_252d"].fillna(0).map(math.log1p))
-    frame["representative_corr_score"] = frame["peer_representative_corr"].fillna(0).clip(0, 1)
-    frame["data_quality_score"] = (1 - frame["suspension_ratio"].fillna(1)).clip(0, 1)
-    frame["volatility_sanity_score"] = 0.0
-    for _, group in eligible_frame.groupby("sleeve"):
+        if len(codes) == 1:
+            frame.loc[group.index, "peer_representative_corr"] = 1.0
+        else:
+            frame.loc[group.index, "peer_representative_corr"] = [
+                matrix[code].drop(index=code).abs().mean() for code in codes
+            ]
         median_vol = group["annualized_volatility"].replace(0, pd.NA).dropna().median()
         if pd.isna(median_vol) or median_vol <= 0:
             frame.loc[group.index, "volatility_sanity_score"] = 1.0
@@ -319,6 +295,10 @@ def screen_sleeves(config: dict[str, Any], allow_raw_prices: bool = False) -> tu
         score = 1 - ratio.map(lambda value: min(abs(math.log(float(value))), 1.0) if pd.notna(value) else 1.0)
         frame.loc[group.index, "volatility_sanity_score"] = score.clip(0, 1)
 
+    frame["history_score"] = frame["history_years"].fillna(0).clip(upper=10) / 10
+    frame["liquidity_score"] = normalize(frame["avg_amount_252d"].fillna(0).map(math.log1p))
+    frame["representative_corr_score"] = frame["peer_representative_corr"].fillna(0).clip(0, 1)
+    frame["data_quality_score"] = (1 - frame["suspension_ratio"].fillna(1)).clip(0, 1)
     weights = selection.get("scoring", {}).get("sleeve", {})
     frame["sleeve_score"] = (
         float(weights.get("history", 0.25)) * frame["history_score"]
@@ -327,7 +307,7 @@ def screen_sleeves(config: dict[str, Any], allow_raw_prices: bool = False) -> tu
         + float(weights.get("data_quality", 0.15)) * frame["data_quality_score"]
         + float(weights.get("volatility_sanity", 0.15)) * frame["volatility_sanity_score"]
     )
-    
+
     qdii_mask = (frame["sleeve"] == "qdii") & frame["eligible"]
     if qdii_mask.any():
         qdii_group = frame.loc[qdii_mask]
@@ -335,13 +315,13 @@ def screen_sleeves(config: dict[str, Any], allow_raw_prices: bool = False) -> tu
         premium_std_score = 1.0 - normalize(qdii_group["premium_std"])
         liquidity_score = normalize(qdii_group["avg_amount_252d"].fillna(0).map(math.log1p))
         history_score = qdii_group["history_score"]
-        
+
         qdii_weights = selection.get("scoring", {}).get("sleeve_qdii", {})
         w_cost = float(qdii_weights.get("expense_ratio", 0.30))
         w_premium = float(qdii_weights.get("premium_std", 0.30))
         w_liquidity = float(qdii_weights.get("liquidity", 0.30))
         w_history = float(qdii_weights.get("history", 0.10))
-        
+
         sleeve_score = (
             w_cost * cost_score
             + w_premium * premium_std_score
@@ -416,9 +396,11 @@ def build_baskets(
             continue
         matrix = returns.corr()
         corr_by_basket[f"basket_{index}"] = matrix
-        pair_corr = pair_values(matrix).abs()
-        avg_abs_corr = float(pair_corr.mean()) if len(pair_corr) else 0.0
-        max_abs_corr = float(pair_corr.max()) if len(pair_corr) else 0.0
+        pair_corr = pd.Series(
+            (abs(matrix.at[left, right]) for left, right in itertools.combinations(codes, 2)),
+            dtype=float,
+        ).dropna()
+        avg_abs_corr, max_abs_corr = (0.0, 0.0) if pair_corr.empty else (float(pair_corr.mean()), float(pair_corr.max()))
         vol = returns.std() * math.sqrt(252)
         inv_vol = (1.0 / vol.replace(0, pd.NA)).dropna()
         weights = inv_vol / inv_vol.sum() if len(inv_vol) else pd.Series(dtype=float)
@@ -602,12 +584,14 @@ def write_report(
     (output_dir / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def run_platform_validation(config_paths: list[Path], platform_script: str | Path, repo_root: str | Path) -> list[dict[str, Any]]:
+def run_platform_validation(
+    config_paths: list[Path], platform_script: str | Path, repo_root: str | Path, baseline_config_path: Path,
+) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
     repo_root = Path(repo_root)
     experiment_script = repo_root / platform_script
     sensitivity_script = experiment_script.with_name("run_sensitivity.py")
-    baseline = "configs/domestic_rolling_bond_10y.yaml"
+    baseline = str(baseline_config_path)
     for config_path in config_paths:
         backtest = yaml.safe_load(config_path.read_text(encoding="utf-8")).get("backtest", {})
         if not backtest.get("start_date") or not backtest.get("end_date"):

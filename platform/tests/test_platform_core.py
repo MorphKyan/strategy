@@ -120,7 +120,7 @@ def test_asset_fee_override_applies_to_buy_cash_cap_and_both_sides(override, exp
     state = PortfolioState(cash=1000)
 
     _, buys = engine.apply_target(day, state, {asset_id: asset}, {asset_id: bar}, TargetPortfolio({asset_id: 1.0}))
-    _, sells = engine.apply_target(day, state, {asset_id: asset}, {asset_id: bar}, TargetPortfolio({}))
+    _, sells = engine.apply_target(day, state, {asset_id: asset}, {asset_id: bar}, TargetPortfolio({asset_id: 0.0}))
 
     assert [(trade.side, trade.quantity) for trade in buys + sells] == [
         ("BUY", expected_quantity), ("SELL", expected_quantity),
@@ -267,7 +267,6 @@ def test_pending_retry_does_not_liquidate_filled_positions():
         assets,
         day2_bars,
         pending_target,
-        close_absent_positions=False,
     )
 
     assert [(order.asset_id, order.side, order.status) for order in orders] == [("B", "BUY", "FILLED")]
@@ -358,7 +357,6 @@ def test_execution_skips_buy_when_cash_cannot_cover_one_lot_without_pending():
         {"A": asset, "B": held_asset},
         bars,
         TargetPortfolio({"A": 0.5}),
-        close_absent_positions=False,
         skipped_orders=skipped_orders,
     )
 
@@ -512,6 +510,9 @@ def test_platform_backtest_executes_signal_next_day_at_open(tmp_path: Path):
     assert trades[0]["signal_date"] == "2024-01-02"
     assert float(trades[0]["price"]) == pytest.approx(10.002)
     assert float(trades[0]["quantity"]) == pytest.approx(99.0)
+    final_state = json.loads((result.output_dir / "checkpoints/2024-01-04.json").read_text(encoding="utf-8"))
+    assert final_state["last_date"] == "2024-01-04"
+    assert final_state["pending_intents"] == {}
 
 
 def _split_config(tmp_path: Path, data_dir: Path, splits_csv: Path, universe: list[str], assets: list[dict], end_date: str) -> dict:

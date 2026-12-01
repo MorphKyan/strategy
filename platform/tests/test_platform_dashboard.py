@@ -211,6 +211,28 @@ def test_discovery_does_not_generate_missing_metrics(tmp_path: Path) -> None:
     assert read_run_metrics(run_dir)["total_return"] == pytest.approx(0.1)
 
 
+def test_discovery_skips_invalid_metadata_and_falls_back_from_invalid_metric_cache(tmp_path: Path) -> None:
+    config_dir = tmp_path / "configs"
+    config_dir.mkdir()
+    (config_dir / "invalid.yaml").write_text("[invalid]", encoding="utf-8")
+    (config_dir / "valid.yaml").write_text("strategy: {strategy_name: monthly_equal_weight}", encoding="utf-8")
+    assert [config.relative_path for config in discover_configs(tmp_path)] == ["configs/valid.yaml"]
+
+    root = tmp_path / "results" / "backtests"
+    valid = root / "valid"
+    invalid = root / "invalid"
+    for run_dir in (valid, invalid):
+        run_dir.mkdir(parents=True)
+        (run_dir / "nav.csv").write_text("date,net_value\n2025-01-01,1\n", encoding="utf-8")
+    (invalid / "manifest.json").write_text("[]", encoding="utf-8")
+    (valid / "manifest.json").write_text(json.dumps({
+        "artifact_provenance": {"classification": "fixed_full_history"},
+        "metrics": {"start_date": "2025-01-01"},
+    }), encoding="utf-8")
+    (valid / "metrics.json").write_text("[]", encoding="utf-8")
+    assert [(run.run_id, run.start_date) for run in discover_runs(tmp_path)] == [("valid", "2025-01-01")]
+
+
 def test_discover_runs_ignores_non_backtest_manifests(tmp_path: Path) -> None:
     report_dir = tmp_path / "results" / "metadata"
     report_dir.mkdir(parents=True)

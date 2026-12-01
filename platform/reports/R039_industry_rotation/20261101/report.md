@@ -3,7 +3,7 @@
 > 日期：2026-07-12
 > 课题蓝图：`platform/docs/r039_rotation_blueprint.md`
 > 研究笔记：`research-dashboard/notes/R039_industry_momentum_rotation.md`
-> 结论一句话：**1M+3M 混合动量的行业 ETF 月频 Top-3 轮动在训练样本上相对行业等权基线年化落后 10.5pp，32 个起始日中仅 1 个为正，三滑点场景一致，判 Failed；策略代码保留为 research-only，撤销注册，未触碰冻结样本。**
+> 结论一句话：**1M+3M 混合动量的行业 ETF 月频 Top-3 轮动在训练样本上相对行业等权基线年化落后 10.5pp，32 个起始日中仅 1 个为正，三滑点场景一致，判 Failed。策略已撤销注册，冻结样本未运行。**
 
 ---
 
@@ -19,7 +19,9 @@
 **行业池**（16 只，准入标准：首日 ≤ 2020-03-31、行业互斥、股票型行业/主题 ETF）：
 512880 证券 / 512800 银行 / 512010 医药 / 159928 消费 / 512690 酒 / 512660 军工 / 512400 有色 / 512980 传媒 / 515000 科技 / 512480 半导体 / 515050 5G通信 / 512200 地产 / 515220 煤炭 / 515700 新能车 / 515210 钢铁 / 159996 家电。共同起始日 2020-03-16（159996 上市）。
 
-## 2. 数据与命令（可复现）
+## 2. 历史数据与运行命令
+
+候选策略和测试可从 Git 版本 `a3ca3285363b23489748e5152c55bd304a8c3213` 查阅。候选 YAML 未随本报告归档，完整复现尚未验证。
 
 - 行情：16 只新 ETF 全量不复权日线来自 sina（akshare `fund_etf_hist_sina`，2026-07-12 抓取入库 `platform/data/<code>.csv`）；后复权因子 sidecar 由分红/拆分事件构造（除息日 `prev/(prev-div)`、拆分生效日 ×ratio，与 `corporate_actions.py` 生效日口径一致），事件表 `platform_dividends.csv`/`platform_splits.csv` 已扩容至 28 只（akshare `fund_open_fund_info_em`）。所有事件均与原始价格跳变逐一核对（如酒 ETF 2021-12-31 除息 −27.1% ↔ 每份分红 0.35 元）。
 - 主源防护：`MarketDataStore.sync_assets` 新增历史收缩保护（`_guard_history_shrink`），防止 eastmoney 限流时降级源短窗数据覆盖长历史（本次实测 baostock 的 ETF 数据仅从 2026-01 起）。
@@ -81,7 +83,7 @@
 
 - **判定：Failed。** 未运行冻结样本（纪律：仅冻结成功候选后允许触碰）。
 - 处置（Hard Rule 3 / Acceptance Guidance）：
-  - `industry_momentum_rotation` 从 `BUILTIN_STRATEGIES` 撤销注册；`strategies/rotation.py` 保留为 research-only（含判定说明），pytest（10 例）保留并新增"确未注册"回归断言。
+  - `industry_momentum_rotation` 从 `BUILTIN_STRATEGIES` 撤销注册。策略实现及测试保存在 §2 指定的 Git 版本。
   - 候选配置删除；**基线配置 `domestic_industry_equal_weight.yaml` 保留**（Hard Rule 8，供 D2/D3 复用）。
   - 16 只行业 ETF 行情/因子/事件数据保留入库（中性基础设施，任何后续行业研究可用）。
 - **对卫星仓诉求的建议**：本结果不否定"高波卫星仓"目标本身，但否定了"月频价格动量轮动"这条路。若继续，优先级重排：D2（拥挤度否决）预计只能修复 2024-10-08 型追顶（几个 pp），修不动 2021/2022 的鞭打主亏（>13pp/年），**不建议单独立项**；更值得试的方向是把"行业等权持有 + 阈值带再平衡"（即本课题基线 + R038 纪律）作为卫星仓候选——基线本身年化 6.8%、中位数起点 +2.0%，且与核心仓相关性结构不同。

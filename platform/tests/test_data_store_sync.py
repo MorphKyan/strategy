@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+from datetime import date, timedelta
 from pathlib import Path
 
 import pandas as pd
 import pytest
 
-from src.platform_core.data_store import MarketDataStore, write_csv_stable
+from src.platform_core.data_store import MarketDataStore, validate_market_dates, write_csv_stable
 from src.platform_core.models import Asset
 
 
@@ -38,6 +39,17 @@ def _bars(rows: list[tuple[str, float]]) -> pd.DataFrame:
 
 
 ASSET = Asset(asset_id="CN_ETF:510300.SH", code="510300", name="沪深300ETF", exchange="SH")
+
+
+def test_missing_current_price_does_not_make_stale_quotes_fresh(tmp_path, monkeypatch):
+    monkeypatch.setattr("src.platform_core.data_store.validate_market_dates", validate_market_dates)
+    today = date.today()
+    (tmp_path / "510300.csv").write_text(
+        f"trade_date,close_price\n{today - timedelta(days=8)},4.829\n{today},\n", encoding="utf-8"
+    )
+    with pytest.raises(RuntimeError, match="Stale market data"):
+        MarketDataStore(tmp_path).sync_assets([ASSET], start=None, end=None)
+    assert not (tmp_path / "data_manifest.json").exists()
 
 
 def test_resync_with_identical_data_leaves_file_untouched(tmp_path: Path):

@@ -119,9 +119,9 @@ class ExecutionEngine:
         bars: dict[str, Bar],
         target: TargetPortfolio,
         cooldown_days: int = 0,
-        close_absent_positions: bool = True,
         skipped_orders: list[Order] | None = None,
     ) -> tuple[list[Order], list[Trade]]:
+        """Apply the listed weights. Liquidation is a target weight of zero."""
         prices = {asset_id: self._price_for_bar(bar) for asset_id, bar in bars.items()}
         state_value = state.total_value(prices)
         orders: list[Order] = []
@@ -141,17 +141,14 @@ class ExecutionEngine:
             if asset_id not in assets:
                 raise ValueError(f"Unknown asset in target portfolio: {asset_id}")
 
-        target_asset_ids = set(effective_weights)
-        if close_absent_positions:
-            target_asset_ids.update(state.positions)
         trade_plan: list[tuple[str, float, float]] = []
-        for asset_id in target_asset_ids:
+        for asset_id, target_weight in effective_weights.items():
             if asset_id not in bars:
                 continue
             price = prices[asset_id]
             position = state.position(asset_id)
             current_value = position.quantity * price
-            target_value = effective_weights.get(asset_id, 0.0) * state_value
+            target_value = target_weight * state_value
             diff_value = target_value - current_value
             trade_plan.append((asset_id, diff_value, price))
 
@@ -159,7 +156,7 @@ class ExecutionEngine:
             asset = assets[asset_id]
             bar = bars[asset_id]
             position = state.position(asset_id)
-            target_weight = effective_weights.get(asset_id, 0.0)
+            target_weight = effective_weights[asset_id]
             tolerance = float((self.config.weight_tolerance_by_asset_id or {}).get(
                 asset_id, self.config.weight_tolerance
             ))

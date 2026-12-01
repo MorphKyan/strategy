@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import math
 import os
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -11,12 +12,12 @@ import pandas as pd
 import yaml
 
 from src.platform_core.metrics import build_platform_metrics
+from src.platform_core.slippage import SLIPPAGE_SCENARIOS
 from src.platform_core.storage import committed_sim_run_files
 
 
 @dataclass(frozen=True)
 class ConfigRecord:
-    path: Path
     relative_path: str
     run_name: str
     strategy_name: str
@@ -64,14 +65,12 @@ def platform_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
-def _normalize_assets(assets: list[Any]) -> list[dict[str, Any]]:
-    """将 YAML 中可能被解析为整数的资产代码统一转为字符串。"""
-    normalized: list[dict[str, Any]] = []
-    for asset in assets:
-        if isinstance(asset, dict) and "code" in asset:
-            asset = {**asset, "code": str(asset["code"])}
-        normalized.append(asset)
-    return normalized
+def _read_json_mapping(path: Path) -> dict[str, Any] | None:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return payload if isinstance(payload, dict) else None
 
 
 def discover_configs(root: Path | None = None) -> list[ConfigRecord]:
@@ -80,33 +79,33 @@ def discover_configs(root: Path | None = None) -> list[ConfigRecord]:
     records: list[ConfigRecord] = []
     for path in sorted(config_dir.rglob("*.yaml")):
         try:
-            payload = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        except (OSError, yaml.YAMLError):
+            payload = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, yaml.YAMLError):
+            continue
+        if not isinstance(payload, dict):
             continue
         strategy = payload.get("strategy") or {}
         platform = payload.get("platform") or {}
+        assets = payload.get("assets") or []
+        if not isinstance(strategy, dict) or not isinstance(platform, dict):
+            continue
+        params = strategy.get("params") or {}
+        if not isinstance(params, dict) or not isinstance(assets, list) or not all(isinstance(asset, dict) for asset in assets):
+            continue
         records.append(
             ConfigRecord(
-                path=path,
                 relative_path=path.relative_to(root).as_posix(),
                 run_name=str(platform.get("run_name") or path.stem),
                 strategy_name=str(strategy.get("strategy_name") or "未指定"),
-                assets=tuple(_normalize_assets(payload.get("assets") or [])),
-                params=dict(strategy.get("params") or {}),
+                assets=tuple({**asset, "code": str(asset["code"])} if "code" in asset else asset for asset in assets),
+                params=params,
                 payload=payload,
             )
         )
     return records
 
 
-# 不属于"回测 run 列表"的 results/ 子目录：
-# - sensitivity_raw / backtest_cache：研究内部产物，单次敏感性就有数百个目录，
-#   全部进看板会把启动拖到分钟级，结论看 results/sensitivity/summaries 汇总即可；
-# - sim_portfolios / live_portfolios：模拟/实盘组合的推进产物（nav 口径也不同，
-#   sim 用 total_value 而非 net_value），属于将来的组合页（蓝图 B3/B4），混进
-#   回测列表会出现无数据的空行。
-EXCLUDED_RESULT_DIRS = {"sensitivity_raw", "backtest_cache", "sim_portfolios", "live_portfolios"}
-TEMPORARY_EXCLUDED_DIRS = EXCLUDED_RESULT_DIRS | {"sensitivity"}
+NON_BACKTEST_DIRS = {"sensitivity", "sensitivity_raw", "backtest_cache", "sim_portfolios", "live_portfolios"}
 
 
 def discover_runs(root: Path | None = None, include_temporary: bool = False) -> list[RunRecord]:
@@ -119,65 +118,47 @@ def discover_runs(root: Path | None = None, include_temporary: bool = False) -> 
     for results_dir in result_roots:
         if not results_dir.exists():
             continue
-        excluded_dirs = TEMPORARY_EXCLUDED_DIRS if results_dir.name == "temporary_backtests" else EXCLUDED_RESULT_DIRS
-        for record in _discover_runs_in_root(results_dir, excluded_dirs=excluded_dirs):
-            if not include_temporary and (record.manifest.get("artifact_provenance") or {}).get("classification") != "fixed_full_history":
-                continue
-            records.append(record)
+        for record in _discover_runs_in_root(results_dir):
+            provenance = record.manifest.get("artifact_provenance")
+            fixed = isinstance(provenance, dict) and provenance.get("classification") == "fixed_full_history"
+            if include_temporary or fixed:
+                records.append(record)
 
     return sorted(records, key=lambda item: (item.generated_at, item.run_id), reverse=True)
 
 
-def _discover_runs_in_root(results_dir: Path, excluded_dirs: set[str]) -> list[RunRecord]:
-    records: list[RunRecord] = []
+def _discover_runs_in_root(results_dir: Path) -> Iterator[RunRecord]:
     for dirpath, dirnames, filenames in os.walk(results_dir):
-        # The two explicit roots already separate dashboard-visible artifacts.
-        # Only known non-backtest stores are pruned if they are nested manually.
-        dirnames[:] = [d for d in dirnames if d not in excluded_dirs]
+        dirnames[:] = [name for name in dirnames if name not in NON_BACKTEST_DIRS]
+        if "manifest.json" not in filenames or "nav.csv" not in filenames:
+            continue
+        run_dir = Path(dirpath)
+        manifest = _read_json_mapping(run_dir / "manifest.json")
+        if manifest is None:
+            continue
+        metrics = _read_cached_metrics(run_dir)
+        if metrics is None:
+            embedded = manifest.get("metrics")
+            metrics = embedded if isinstance(embedded, dict) else {}
+        yield RunRecord(
+            run_id=str(manifest.get("run_id") or run_dir.name),
+            path=run_dir,
+            generated_at=str(manifest.get("generated_at") or ""),
+            start_date=str(metrics.get("start_date") or ""),
+            end_date=str(metrics.get("end_date") or ""),
+            metrics=metrics,
+            manifest=manifest,
+        )
 
-        if "manifest.json" in filenames and "nav.csv" in filenames:
-            run_dir = Path(dirpath)
-            manifest_path = run_dir / "manifest.json"
-            metrics_path = run_dir / "metrics.json"
 
-            try:
-                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-                
-                # Discovery must stay metadata-only. Expensive metric generation is
-                # deferred until a page actually renders the selected run.
-                use_cache = False
-                if metrics_path.exists():
-                    try:
-                        if metrics_path.stat().st_mtime >= manifest_path.stat().st_mtime:
-                            use_cache = True
-                    except OSError:
-                        pass
-
-                metrics = None
-                if use_cache:
-                    try:
-                        metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
-                    except (OSError, ValueError, json.JSONDecodeError):
-                        use_cache = False
-
-                if not use_cache or metrics is None:
-                    metrics = dict(manifest.get("metrics") or {})
-
-                records.append(
-                    RunRecord(
-                        run_id=str(manifest.get("run_id") or run_dir.name),
-                        path=run_dir,
-                        generated_at=str(manifest.get("generated_at") or ""),
-                        start_date=str(metrics.get("start_date") or ""),
-                        end_date=str(metrics.get("end_date") or ""),
-                        metrics=metrics,
-                        manifest=manifest,
-                    )
-                )
-            except (OSError, ValueError, json.JSONDecodeError):
-                continue
-
-    return records
+def _read_cached_metrics(run_dir: Path) -> dict[str, Any] | None:
+    path = run_dir / "metrics.json"
+    try:
+        if path.stat().st_mtime_ns < (run_dir / "manifest.json").stat().st_mtime_ns:
+            return None
+    except OSError:
+        return None
+    return _read_json_mapping(path)
 
 
 def read_run_metrics(run_dir: Path) -> dict[str, Any]:
@@ -186,18 +167,11 @@ def read_run_metrics(run_dir: Path) -> dict[str, Any]:
     if effective_start is not None:
         return build_platform_metrics(run_dir, start_date=effective_start)
 
-    metrics_path = run_dir / "metrics.json"
-    manifest_path = run_dir / "manifest.json"
-    if metrics_path.exists():
-        try:
-            if metrics_path.stat().st_mtime >= manifest_path.stat().st_mtime:
-                return json.loads(metrics_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError, json.JSONDecodeError):
-            pass
-    return build_platform_metrics(run_dir)
+    metrics = _read_cached_metrics(run_dir)
+    return metrics if metrics is not None else build_platform_metrics(run_dir)
 
 
-def effective_nav_start_date(run_dir: Path) -> pd.Timestamp | None:
+def effective_nav_start_date(run_dir: Path, nav: pd.DataFrame | None = None) -> pd.Timestamp | None:
     """Return the baseline NAV date immediately before the first invested day.
 
     Modern artifacts use the first trade date.  Legacy runs without trades.csv
@@ -205,31 +179,27 @@ def effective_nav_start_date(run_dir: Path) -> pd.Timestamp | None:
     preserves the first invested day's return while removing long cash-only
     prefixes from charts and annualized dashboard metrics.
     """
-    nav_path = run_dir / "nav.csv"
-    try:
-        nav = pd.read_csv(nav_path, usecols=lambda column: column in {"date", "net_value"})
-    except (OSError, pd.errors.EmptyDataError, pd.errors.ParserError, ValueError):
+    if nav is None:
+        try:
+            nav = pd.read_csv(run_dir / "nav.csv", usecols=["date", "net_value"])
+        except (OSError, ValueError):
+            return None
+    if nav.empty or not {"date", "net_value"} <= set(nav):
         return None
-    if nav.empty or not {"date", "net_value"}.issubset(nav.columns):
-        return None
-    nav["date"] = pd.to_datetime(nav["date"], errors="coerce")
-    nav["net_value"] = pd.to_numeric(nav["net_value"], errors="coerce")
-    nav = nav.dropna(subset=["date", "net_value"]).sort_values("date")
+    nav = pd.DataFrame({
+        "date": pd.to_datetime(nav["date"], errors="coerce"),
+        "net_value": pd.to_numeric(nav["net_value"], errors="coerce"),
+    }).dropna().sort_values("date")
     if len(nav) < 2:
         return None
 
-    active_date: pd.Timestamp | None = None
-    trades_path = run_dir / "trades.csv"
     try:
-        if trades_path.exists() and trades_path.stat().st_size:
-            trades = pd.read_csv(trades_path, usecols=lambda column: column == "date")
-            trade_dates = pd.to_datetime(trades.get("date"), errors="coerce").dropna()
-            if not trade_dates.empty:
-                active_date = pd.Timestamp(trade_dates.min())
-    except (OSError, pd.errors.EmptyDataError, pd.errors.ParserError, ValueError):
-        active_date = None
+        trades = pd.read_csv(run_dir / "trades.csv", usecols=["date"])
+        active_date = pd.to_datetime(trades["date"], errors="coerce").min()
+    except (OSError, ValueError):
+        active_date = pd.NaT
 
-    if active_date is None:
+    if pd.isna(active_date):
         initial_value = float(nav["net_value"].iloc[0])
         changed = nav.loc[~nav["net_value"].sub(initial_value).abs().le(1e-12), "date"]
         if changed.empty:
@@ -253,7 +223,7 @@ def read_run_table(run_dir: Path, name: str) -> pd.DataFrame:
         frame["date"] = pd.to_datetime(frame["date"], errors="coerce")
         if name == "nav":
             frame = frame.dropna(subset=["date"]).sort_values("date")
-            effective_start = effective_nav_start_date(run_dir)
+            effective_start = effective_nav_start_date(run_dir, frame)
             if effective_start is not None:
                 frame = frame[frame["date"] >= effective_start].copy()
             if "net_value" in frame:
@@ -575,9 +545,6 @@ def portfolio_risk_analysis(
     return {"correlation": correlation, "contribution": contribution}
 
 
-SLIPPAGE_SCENARIOS = ("default", "stress", "dynamic_participation")
-
-
 def infer_slippage_scenario(run_id: str, metrics: dict[str, Any]) -> str:
     """Infer scenario without silently treating legacy unknown runs as default."""
     explicit = str(metrics.get("slippage_scenario") or "").lower()
@@ -604,12 +571,7 @@ class PortfolioRecord:
 
 
 def read_portfolio_state(portfolio_dir: Path) -> dict[str, Any]:
-    path = portfolio_dir / "portfolio_state.json"
-    try:
-        state = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return state if isinstance(state, dict) else {}
+    return _read_json_mapping(portfolio_dir / "portfolio_state.json") or {}
 
 
 def discover_portfolios(root: Path | None = None) -> list[PortfolioRecord]:

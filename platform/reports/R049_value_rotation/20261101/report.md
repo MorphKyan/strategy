@@ -60,6 +60,8 @@ R039（追涨的动量轮动）在行业层面失败后，本课题检验**方�
 
 ## 4. 执行命令
 
+候选策略、估值加载器及其测试可从 Git 版本 `a3ca3285363b23489748e5152c55bd304a8c3213` 查阅。候选 YAML 和 Wind 原始导出未随本报告归档，完整复现尚未验证。
+
 ```
 # 估值数据入库（Wind 原始导出不入库，见 .gitignore）
 env\Scripts\python.exe platform\scripts\ingest_index_valuation.py --source index_performance --report
@@ -172,7 +174,7 @@ stress 与 dynamic_participation 场景结论一致（累计 -8.88% / -8.80%）�
 符合蓝图 §4.6 的不达标条款与 AGENTS.md 验收指引（"fails final testing → Failed"）。
 
 处置（已执行）：
-- 策略按 Hard Rule 3 **撤销注册**，代码保留为 research-only（含 pytest）；
+- 策略按 Hard Rule 3 **撤销注册**。实现及测试保存在 §4 指定的 Git 版本。
 - 候选配置 `r9_value_rotation_industry.yaml` 删除；基线 `domestic_industry_equal_weight.yaml`
   与 16 只行业 ETF 数据链、估值数据链保留；
 - 结论写入 `research-dashboard/notes/R049_industry_value_rotation.md`。

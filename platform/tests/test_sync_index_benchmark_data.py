@@ -165,21 +165,27 @@ def test_official_index_rejects_bad_levels_before_they_can_replace_history(monke
         module.fetch_chinabond_index("CBA21801")
 
 
-def test_standalone_chinabond_entry_preserves_newer_snapshot(tmp_path, monkeypatch):
+@pytest.mark.parametrize("stale_snapshot", [True, False])
+def test_single_index_entry_syncs_full_history_and_rejects_older_snapshots(tmp_path, monkeypatch, stale_snapshot):
     import sys
 
-    monkeypatch.chdir(Path.cwd())
-    spec = importlib.util.spec_from_file_location("fetch_chinabond_30y", SCRIPT_PATH.with_name("fetch_chinabond_30y.py"))
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    module = _load_script_module()
+    monkeypatch.setattr(module, "DATA_DIR", tmp_path)
     path = tmp_path / "CBA21801.csv"
     pd.DataFrame([_market_row("2026-08-13", 101.)]).to_csv(path, index=False)
     original = path.read_bytes()
-    monkeypatch.setattr(module, "fetch_chinabond_index", lambda *args, **kwargs: pd.DataFrame([
-        _market_row("2026-08-12", 100.)]))
-    monkeypatch.setattr(sys, "argv", ["fetch", "--data-dir", str(tmp_path)])
-    assert module.main() == 1
-    assert path.read_bytes() == original
+    latest = "2026-08-12" if stale_snapshot else "2026-08-13"
+    monkeypatch.setattr(module, "fetch_chinabond_index", lambda code: pd.DataFrame([
+        _market_row("2011-01-04", 100.), _market_row(latest, 101.)]))
+    monkeypatch.setattr(module, "sync_pit_china_bond_ytm", lambda *_: pytest.fail("单指数同步不应抓取宏观收益率"))
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT_PATH), "--index", "CBA21801"])
+    if stale_snapshot:
+        with pytest.raises(SystemExit, match="1"):
+            module.main()
+        assert path.read_bytes() == original
+    else:
+        module.main()
+        assert pd.read_csv(path)["trade_date"].tolist() == ["2011-01-04", latest]
 
 
 @pytest.mark.parametrize("bad_row", [{"invalid_timestamp": 100.}, {"1294070400000": None}, {"1294070400000": "nan"}])

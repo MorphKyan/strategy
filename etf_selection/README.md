@@ -28,7 +28,7 @@ QDII 决策数据通过 `platform/scripts/read_etf_premium.py` 取得，统一�
 
 - Sleeve screening is independent of platform internals.
 - Backtests are delegated to `platform/scripts/run_platform_experiment.py`.
-- `--run-experiments` 会运行候选/基线同窗口对比及两者的起点敏感性分析，默认 `default + stress`。命令、阶段及输出写入 `platform_validation_runs.json`，任一步失败即停止并返回非零状态。
+- `--run-experiments` 会读取 `paths.platform_base_config` 作为基线，运行同窗口对比及候选和基线的起点敏感性分析，默认 `default + stress`。命令、阶段及输出写入 `platform_validation_runs.json`，任一步失败即停止并返回非零状态。
 - 商品优先选择宽基，缺少合格宽基时可组合多个单商品 ETF。单资产与篮子共有历史门槛分别由 `selection.min_history_years`、`selection.min_common_history_years` 决定。
 
 ## Outputs

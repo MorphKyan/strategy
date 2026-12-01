@@ -4,6 +4,7 @@ Public Tool: Sync Index, Futures & Fundamental PIT Macro Datasets for Quant Plat
 
 Usage:
     python platform/scripts/sync_index_benchmark_data.py [--config CONFIG_PATH] [--start-date YYYYMMDD] [--end-date YYYYMMDD]
+    python platform/scripts/sync_index_benchmark_data.py --index CBA21801
 
 Supported Data Types:
 1. Stock Indices (e.g., 000300.SH, 000015.SH) via akshare stock_zh_index_daily
@@ -42,22 +43,24 @@ CHINABOND_INDEX_IDS = {
     # 中债-30年期国债财富（总值）指数
     "CBA21801": "8a8b2cef77b239980177b485d20a6379",
 }
+STOCK_INDEX_CODES = ("000300", "000015")
 
 def parse_args():
     parser = argparse.ArgumentParser(
         description="Sync Index, Futures, and Fundamental PIT Macro datasets into platform/data/."
     )
-    parser.add_argument(
+    targets = parser.add_mutually_exclusive_group()
+    targets.add_argument(
         "--config",
         type=str,
         default="platform/configs/index_benchmark/index_es_120d_hist_100k.yaml",
         help="Path to reusable platform config file.",
     )
+    targets.add_argument("--index", choices=[*STOCK_INDEX_CODES, *CHINABOND_INDEX_IDS], help="Sync a single index.")
     parser.add_argument(
         "--start-date",
         type=str,
-        default="20130101",
-        help="Start date YYYYMMDD for data sync.",
+        help="Start date YYYYMMDD. Defaults to 20130101 for --config and full history for --index.",
     )
     parser.add_argument(
         "--end-date",
@@ -68,8 +71,7 @@ def parse_args():
     parser.add_argument(
         "--sync-pit-bonds",
         action=argparse.BooleanOptionalAction,
-        default=True,
-        help="Sync ChinaBond 30Y/10Y Treasury YTM Point-in-Time dataset.",
+        help="Sync ChinaBond 30Y/10Y Treasury YTM. Enabled by default for --config.",
     )
     return parser.parse_args()
 
@@ -85,7 +87,7 @@ def filter_date_bounds(df: pd.DataFrame, date_col: str, start_date: str | None, 
     return filtered
 
 
-def fetch_chinabond_index(code: str, timeout: int = 30) -> pd.DataFrame:
+def fetch_chinabond_index(code: str) -> pd.DataFrame:
     """Fetch a supported ChinaBond wealth index from the official endpoint."""
     index_id = CHINABOND_INDEX_IDS.get(code)
     if index_id is None:
@@ -105,14 +107,13 @@ def fetch_chinabond_index(code: str, timeout: int = 30) -> pd.DataFrame:
         "X-Requested-With": "XMLHttpRequest",
     }
     session = requests.Session()
-    # The official endpoint must not silently depend on a developer machine's
-    # proxy environment; this matches the dedicated ChinaBond fetcher.
+    # Keep the official source independent of machine-level proxy settings.
     session.trust_env = False
     response = session.post(
         CHINABOND_INDEX_ENDPOINT,
         params=params,
         headers=headers,
-        timeout=timeout,
+        timeout=30,
     )
     response.raise_for_status()
     payload = response.json()
@@ -188,25 +189,23 @@ def sync_index_data(symbol: str, start_date: str | None = None, end_date: str | 
     print(f"[{code}] Syncing index daily series...")
 
     try:
-        if code in ["000300", "000015"]:
+        if code in STOCK_INDEX_CODES:
             df = ak.stock_zh_index_daily(symbol=f"sh{code}")
             normalized, _ = normalize_market_frame(df, "sina_index")
             bounded = filter_date_bounds(normalized, "trade_date", start_date, end_date)
             out_df = merge_observations(out_path, bounded)
-            written = write_csv_stable(out_path, out_df, key_column="trade_date")
-            action = "Saved" if written else "Unchanged"
-            print(f"   SUCCESS: {action} {out_path.name} ({len(out_df)} rows, {out_df.iloc[0]['trade_date']} ~ {out_df.iloc[-1]['trade_date']})")
-            return True
-        elif code == "CBA21801":
+        elif code in CHINABOND_INDEX_IDS:
             fetched = fetch_chinabond_index(code)
             out_df = merge_chinabond_history(out_path, fetched, start_date, end_date)
-            written = write_csv_stable(out_path, out_df, key_column="trade_date")
-            action = "Saved" if written else "Unchanged"
-            print(
-                f"   SUCCESS: {action} {out_path.name} "
-                f"({len(out_df)} rows, {out_df.iloc[0]['trade_date']} ~ {out_df.iloc[-1]['trade_date']})"
-            )
-            return True
+        else:
+            raise ValueError(f"Unsupported index code: {code}")
+        written = write_csv_stable(out_path, out_df, key_column="trade_date")
+        action = "Saved" if written else "Unchanged"
+        print(
+            f"   SUCCESS: {action} {out_path.name} "
+            f"({len(out_df)} rows, {out_df.iloc[0]['trade_date']} ~ {out_df.iloc[-1]['trade_date']})"
+        )
+        return True
     except Exception as e:
         print(f"   ERROR syncing index {code}: {e}")
     return False
@@ -269,26 +268,26 @@ def sync_pit_china_bond_ytm(start_date: str | None = None, end_date: str | None 
 
 def main():
     args = parse_args()
-    config_path = Path(args.config)
+    start_date = args.start_date
+    if args.index:
+        label = args.index
+        assets_map = {args.index: {"asset_type": "index"}}
+        universe = [args.index]
+    else:
+        config_path = Path(args.config)
+        if not config_path.is_file():
+            raise SystemExit(f"Error: Config file not found at {config_path}")
+        cfg = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        label = config_path.name
+        assets_map = {
+            asset["asset_id"]: asset
+            for asset in cfg.get("assets", [])
+            if isinstance(asset, dict) and asset.get("asset_id")
+        }
+        universe = cfg.get("strategy", {}).get("params", {}).get("universe") or list(assets_map)
+        start_date = start_date or "20130101"
 
-    if not config_path.exists():
-        print(f"Error: Config file not found at {config_path}")
-        sys.exit(1)
-
-    with open(config_path, "r", encoding="utf-8") as f:
-        cfg = yaml.safe_load(f)
-
-    universe = cfg.get("strategy", {}).get("params", {}).get("universe", [])
-    if not universe:
-        universe = [a.get("asset_id") for a in cfg.get("assets", []) if isinstance(a, dict)]
-
-    assets_map = {
-        str(a.get("asset_id")): a
-        for a in cfg.get("assets", [])
-        if isinstance(a, dict) and a.get("asset_id")
-    }
-
-    print(f"=== Platform Data Sync Tool for {config_path.name} ===")
+    print(f"=== Platform Data Sync Tool for {label} ===")
     print(f"Target Universe ({len(universe)} symbols): {universe}\n")
 
     failures: list[str] = []
@@ -306,10 +305,10 @@ def main():
                 asset_type = "etf"
 
         if asset_type == "index":
-            if not sync_index_data(symbol, args.start_date, args.end_date):
+            if not sync_index_data(symbol, start_date, args.end_date):
                 failures.append(symbol)
         elif asset_type == "futures":
-            if not sync_futures_main_data(symbol, args.start_date, args.end_date):
+            if not sync_futures_main_data(symbol, start_date, args.end_date):
                 failures.append(symbol)
         elif asset_type == "etf":
             code = str(asset_info.get("code") or symbol.split(":")[-1].split(".")[0])
@@ -323,9 +322,9 @@ def main():
             print(f"[{symbol}] Unrecognized asset type: {asset_type or 'unknown'}.")
             failures.append(symbol)
 
-    if args.sync_pit_bonds:
-        if not sync_pit_china_bond_ytm(args.start_date, args.end_date):
-            failures.append("PIT_BOND_YIELDS")
+    sync_bonds = args.sync_pit_bonds if args.sync_pit_bonds is not None else args.index is None
+    if sync_bonds and not sync_pit_china_bond_ytm(start_date, args.end_date):
+        failures.append("PIT_BOND_YIELDS")
 
     if failures:
         print(f"\nData sync failed for: {failures}", file=sys.stderr)

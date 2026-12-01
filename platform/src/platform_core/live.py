@@ -187,13 +187,9 @@ class LivePortfolio:
         state.live_accounting.setdefault("holdings", {})[date_str(asof)] = {
             asset_id: pos.quantity for asset_id, pos in positions.items()
         }
-        self.portfolio_dir.mkdir(parents=True, exist_ok=True)
-        write_json(self.state_path, state.to_dict())
-
-        positions_value = state.total_value(prices) - state.cash
-        total_value = float(cash) + positions_value
-        self._append_real_nav(asof, float(cash), positions_value, total_value, external_flow=float(external_flow))
-        return ReconcileResult(self.portfolio_id, asof, float(cash), positions_value, total_value, self.state_path)
+        total_value = state.total_value(prices)
+        self._save_valuation(state, asof, total_value, self._read_real_nav_rows(), external_flow=float(external_flow))
+        return ReconcileResult(self.portfolio_id, asof, state.cash, total_value - state.cash, total_value, self.state_path)
 
     # ---------------------------------------------------------------- plan
 
@@ -205,10 +201,7 @@ class LivePortfolio:
 
         asof = parse_date(asof_date)
         data = self._load_data(asof)
-        tradable = [d for d in data.calendar if d <= asof]
-        if not tradable:
-            raise ValueError(f"{date_str(asof)} 之前没有任何行情数据。")
-        plan_date = max(tradable)
+        plan_date = data.calendar[-1]
         latest_state_date = max(
             date_str(state.last_date) or "",
             state.live_accounting.get("processed_through", ""),
@@ -277,7 +270,6 @@ class LivePortfolio:
             bars=bars,
             target=TargetPortfolio(target_weights),
             cooldown_days=int(runtime.get("cooldown_days", 0)),
-            close_absent_positions=False,
         )
         fee_by_order = {trade.order_id: trade.fee for trade in trades}
         total_value = state.total_value(prices)
@@ -359,8 +351,8 @@ class LivePortfolio:
         asof = date_str(parse_date(asof_date))
         data = self._load_data(parse_date(asof))
         known = {row["date"] for row in rows}
-        missing = [date_str(day) for day in data.calendar if min(known) <= date_str(day) <= asof
-                   and date_str(day) not in known]
+        first = min(known)
+        missing = [day for day in map(date_str, data.calendar) if first <= day <= asof and day not in known]
         if not missing:
             return []
         from src.platform_core.live_email import load_daily_history
@@ -435,8 +427,7 @@ class LivePortfolio:
                     f"（{same_day_total:,.2f} → {total_value:,.2f}），已替换；若非当日数据修正请检查数据状态"
                 )
             expected_realized = expected_income(state, self.portfolio_dir / "execution_ledger.csv", asof)
-            write_json(self.state_path, state.to_dict())
-            rows = self._append_real_nav(asof, state.cash, positions_value, total_value)
+            rows = self._save_valuation(state, asof, total_value, rows)
 
         earlier = [row for row in rows if row["date"] < date_str(asof)]
         previous_total = float(earlier[-1]["total_value"]) if earlier else None
@@ -752,6 +743,8 @@ class LivePortfolio:
         for row in rows:
             total = float(row.get("total_value") or 0.0)
             flow = float(row.get("external_flow") or 0.0)
+            if not isfinite(total) or not isfinite(flow):
+                raise ValueError(f"估值总额和申赎金额必须为有限数：{row['date']}")
             pre_flow_value = total - flow
             if units <= 0:
                 units = max(total, 0.0) / unit_nav
@@ -770,12 +763,12 @@ class LivePortfolio:
             # 8 位小数：unit_nav≈1 量级,6 位会引入 ~1e-6 的日收益率量化误差
             row["unit_nav"] = f"{unit_nav:.8f}"
 
-    def _append_real_nav(
+    def _save_valuation(
         self,
+        state: PortfolioState,
         asof: date,
-        cash: float,
-        positions_value: float,
         total_value: float,
+        rows: list[dict[str, str]],
         external_flow: float | None = None,
     ) -> list[dict[str, str]]:
         """追加/替换 asof 日估值行并重算份额链，返回写盘后的全表行。
@@ -783,22 +776,23 @@ class LivePortfolio:
         external_flow=None 表示"未申报"：同日已有行时继承其申赎金额——
         cycle 的每日 mark-to-market 重估不得抹掉 reconcile 申报过的申赎。
         """
-        rows = self._read_real_nav_rows()
-        same_day = [row for row in rows if row["date"] == date_str(asof)]
+        day = date_str(asof)
         if external_flow is None:
-            external_flow = float(same_day[-1].get("external_flow") or 0.0) if same_day else 0.0
-        rows = [row for row in rows if row["date"] != date_str(asof)]
+            same_day = next((row for row in reversed(rows) if row["date"] == day), {})
+            external_flow = float(same_day.get("external_flow") or 0.0)
+        rows = [row for row in rows if row["date"] != day]
         rows.append(
             {
-                "date": date_str(asof),
-                "cash": f"{cash:.2f}",
-                "positions_value": f"{positions_value:.2f}",
+                "date": day,
+                "cash": f"{state.cash:.2f}",
+                "positions_value": f"{total_value - state.cash:.2f}",
                 "total_value": f"{total_value:.2f}",
                 "external_flow": f"{external_flow:.2f}",
             }
         )
         rows.sort(key=lambda row: row["date"])
         self._recompute_unit_chain(rows)
+        write_json(self.state_path, state.to_dict())
         write_csv_stable(self.real_nav_path, pd.DataFrame(rows))
         return rows
 

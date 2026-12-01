@@ -8,7 +8,7 @@ from typing import Iterable
 
 import pandas as pd
 
-from src.platform_core.data_store import DataQualityReport, validate_market_dates
+from src.platform_core.data_store import CLOSE_COLUMNS, DataQualityReport, validate_market_dates
 from src.platform_core.models import Asset, Bar, parse_date
 
 
@@ -16,7 +16,7 @@ PRICE_COLUMNS = {
     "open": ["open", "open_price", "open_price_adjusted"],
     "high": ["high", "high_price", "high_price_adjusted"],
     "low": ["low", "low_price", "low_price_adjusted"],
-    "close": ["close", "close_price", "close_price_adjusted", "nav", "acc_nav"],
+    "close": CLOSE_COLUMNS,
     "volume": ["volume", "vol"],
     "amount": ["amount", "turnover"],
 }
@@ -60,7 +60,10 @@ class LocalCsvBarData:
         if not self.calendar:
             return
         last = self.calendar[-1]
-        following = min((day for dates in self.real_bar_dates.values() for day in dates if day > last), default=None)
+        following = min(
+            (day for asset_id in self.assets if (day := self.first_bar_date_after(asset_id, last)) is not None),
+            default=None,
+        )
         if following is None:
             following = last + timedelta(days=1)
             while following.weekday() >= 5:
@@ -85,7 +88,7 @@ class LocalCsvBarData:
                 raise ValueError(f"Duplicate trade_date rows in {path}")
             factor_col = _first_column(raw, ["hfq_factor", "adjust_factor", "qfq_factor"])
             sidecar_factor = self._sidecar_hfq_factor(asset, raw["trade_date"])
-            if not isinstance(sidecar_factor, float):
+            if sidecar_factor is not None:
                 factor = sidecar_factor
                 self.quality.notes.append(f"{asset.asset_id}: using sidecar HFQ factor.")
             elif factor_col:
@@ -115,11 +118,8 @@ class LocalCsvBarData:
                     normalized[field_name] = pd.to_numeric(raw[source], errors="coerce")
             normalized["close"] = close
             normalized["adj_close"] = close * factor
-            if "nav" in raw.columns:
-                normalized["nav"] = pd.to_numeric(raw["nav"], errors="coerce")
             if "acc_nav" in raw.columns:
                 normalized["acc_nav"] = pd.to_numeric(raw["acc_nav"], errors="coerce")
-
 
             for field_name in ["volume", "amount"]:
                 source = _first_column(raw, PRICE_COLUMNS[field_name])
@@ -154,10 +154,10 @@ class LocalCsvBarData:
                                for asset_id, dates in self.real_bar_dates.items()}, date.today())
         return frames
 
-    def _sidecar_hfq_factor(self, asset: Asset, trade_dates: pd.Series) -> pd.Series | float:
+    def _sidecar_hfq_factor(self, asset: Asset, trade_dates: pd.Series) -> pd.Series | None:
         path = self.data_dir / f"{asset.code}_hfq_factor.csv"
         if not path.exists():
-            return 1.0
+            return None
         factor_frame = pd.read_csv(path)
         if "trade_date" not in factor_frame.columns or "hfq_factor" not in factor_frame.columns:
             raise ValueError(f"Invalid sidecar HFQ factor file: {path}")
@@ -179,12 +179,10 @@ class LocalCsvBarData:
                     high=float(row["high"]),
                     low=float(row["low"]),
                     close=float(row["close"]),
-                    volume=float(row["volume"]),
                     amount=float(row["amount"]),
                     limit_up=float(row["limit_up"]) if pd.notna(row["limit_up"]) else None,
                     limit_down=float(row["limit_down"]) if pd.notna(row["limit_down"]) else None,
                     is_suspended=bool(row["is_suspended"]),
-                    adj_close=float(row["adj_close"]),
                 )
                 continue
 
@@ -192,7 +190,6 @@ class LocalCsvBarData:
             if prior_index >= 0:
                 last = frame.iloc[prior_index]
                 close = float(last["close"])
-                adj_close = float(last["adj_close"])
                 bars[asset_id] = Bar(
                     date=current_date,
                     asset_id=asset_id,
@@ -200,10 +197,7 @@ class LocalCsvBarData:
                     high=close,
                     low=close,
                     close=close,
-                    volume=0.0,
-                    amount=0.0,
                     is_suspended=True,
-                    adj_close=adj_close,
                 )
         return bars
 

@@ -19,7 +19,7 @@
 用法：
 
   .\\env\\Scripts\\python.exe platform\\scripts\\fetch_etf_nav.py --codes 513100,513500
-  .\\env\\Scripts\\python.exe platform\\scripts\\fetch_etf_nav.py --config configs\\r10_core_satellite_premium_gated.yaml
+  .\\env\\Scripts\\python.exe platform\\scripts\\fetch_etf_nav.py --config configs\\r10_core_satellite_no_gate.yaml
   .\\env\\Scripts\\python.exe platform\\scripts\\fetch_etf_nav.py --codes 513100 --report
 """
 

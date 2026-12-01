@@ -17,6 +17,7 @@ from src.platform_core.storage import write_json
 
 
 MARKET_COLUMNS = ["trade_date", "open", "high", "low", "close", "volume", "amount", "adjust_factor", "source", "updated_at"]
+CLOSE_COLUMNS = ["close", "close_price", "close_price_adjusted", "nav", "acc_nav"]
 
 # 主备数据源之间 volume/amount 常有小数级噪音（如 10171325.0 vs 10171324.85，
 # 手/份换算差异），价格列一致时按容差视为同一行，避免换源日反复 churn。
@@ -160,7 +161,6 @@ def assets_from_config(items: list[dict[str, Any]]) -> list[Asset]:
             name=item.get("name", item["code"]),
             asset_type=item.get("asset_type", "etf"),
             exchange=item.get("exchange", "CN"),
-            currency=item.get("currency", "CNY"),
             lot_size=item.get("lot_size", 100 if item.get("asset_type", "etf") == "etf" else 1),
             price_limit_pct=item.get("price_limit_pct", 0.10 if item.get("asset_type", "etf") == "etf" else None),
         )
@@ -280,13 +280,16 @@ class MarketDataStore:
             missing = [column for column in MARKET_COLUMNS if column not in frame.columns]
             if missing:
                 self.quality.notes.append(f"{asset.asset_id}: missing market columns {missing}")
-            if "trade_date" in frame.columns and frame["trade_date"].duplicated().any():
+            close_col = _first_column(frame, CLOSE_COLUMNS)
+            if "trade_date" not in frame or close_col is None:
+                raise ValueError(f"{asset.asset_id}: market data requires trade_date and a close column")
+            dates = pd.to_datetime(frame["trade_date"], errors="coerce").dt.normalize()
+            if dates.dropna().duplicated().any():
                 raise ValueError(f"{asset.asset_id}: duplicate trade_date rows")
-            if "close" in frame.columns:
-                close = pd.to_numeric(frame["close"], errors="coerce")
-                if (close <= 0).any() or not close.dropna().map(isfinite).all():
-                    raise ValueError(f"{asset.asset_id}: close values must be finite and positive")
-            valid_dates = pd.to_datetime(frame.get("trade_date", pd.Series(dtype=str)), errors="coerce").dropna()
+            close = pd.to_numeric(frame[close_col], errors="coerce")
+            if (close <= 0).any() or not close.dropna().map(isfinite).all():
+                raise ValueError(f"{asset.asset_id}: close values must be finite and positive")
+            valid_dates = dates.loc[close.notna()].dropna()
             latest[asset.asset_id] = valid_dates.max().date() if not valid_dates.empty else None
         validate_market_dates(latest, date.today())
         write_json(self.store_dir / "data_manifest.json", self.quality.to_dict())

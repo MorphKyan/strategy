@@ -37,6 +37,7 @@ def main() -> int:
     paths = config.get("paths", {})
     report_dir = REPO_ROOT / paths.get("report_dir", "etf_selection/results/screening") / timestamp
     generated_dir = REPO_ROOT / paths.get("generated_config_dir", "etf_selection/results/configs/etf_sleeves") / timestamp
+    base_config = REPO_ROOT / paths.get("platform_base_config", "platform/configs/domestic_rolling_bond_10y.yaml")
 
     try:
         ranking, sleeve_corrs, candidates = screen_sleeves(config, allow_raw_prices=args.allow_raw_prices)
@@ -50,7 +51,7 @@ def main() -> int:
         ranking, sleeve_corrs, candidates = screen_sleeves(config, allow_raw_prices=args.allow_raw_prices)
     basket_frame, basket_corrs = build_baskets(config, ranking, candidates)
     generated_configs = generate_platform_configs(
-        base_config_path=REPO_ROOT / paths.get("platform_base_config", "platform/configs/domestic_rolling_bond_10y.yaml"),
+        base_config_path=base_config,
         output_dir=generated_dir,
         basket_frame=basket_frame,
         candidates=candidates,
@@ -62,6 +63,7 @@ def main() -> int:
             generated_configs,
             platform_script=paths.get("platform_experiment_script", "platform/scripts/run_platform_experiment.py"),
             repo_root=REPO_ROOT,
+            baseline_config_path=base_config,
         )
         write_json(report_dir / "platform_validation_runs.json", {"runs": experiment_results})
         if any(run["returncode"] for run in experiment_results):

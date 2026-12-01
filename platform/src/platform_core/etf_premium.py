@@ -1,28 +1,11 @@
-"""ETF 场内折溢价数据加载层（R056 溢价闸门的信号数据源）。
+"""将同日未复权收盘价和单位净值配对，供 QDII 筛选和研究使用。
 
-数据由 `scripts/fetch_etf_nav.py` 从东财 F10 入库：
-  data/etf_nav/<code>.csv   列 trade_date,unit_nav,cum_nav,source,updated_at
-
-溢价率定义：`premium_d = 场内收盘价_d / 单位净值_d - 1`
-场内收盘价取 `data/<code>.csv` 的 `close` 列（**未复权原价**——复权价与净值不同基准，
-配对会得到无意义的数字）。
-
-**前视防护是本模块唯一的硬责任，且与 R049 的估值模块不同**：
-
-  行业指数估值当日发布（当日收盘价 + 已披露财报算出），T 日信号 → T+1 执行即可。
-  **QDII 基金净值不是**：净值需等标的市场收盘与汇率结算，境内 QDII 普遍 T+1~T+2 才披露。
-  若按 `premium_T` 决策，等于用了当天尚未公布的净值——一个典型的、且相当隐蔽的前视。
-
-因此 `premium_at(asof)` 返回的是 **asof 之前第 `publication_lag_days` 个交易日**的溢价观测，
-默认 lag=2（取披露区间上界，最保守）。同时刻意**用同一天的价格与净值配对**：
-若用 `价格_T / 净值_{T-2}`，会把 2 天的价格波动混进溢价读数，制造出并不存在的溢价波动。
-
-调用方无法绕过滞后——这是本模块存在的理由。
+决策统一使用 observable_history，剔除最近至少两个交易日的未披露净值。
+净值由 scripts/fetch_etf_nav.py 写入 data/etf_nav/<code>.csv。
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import date
 from math import isfinite
 from pathlib import Path
@@ -31,18 +14,6 @@ import pandas as pd
 
 NAV_DIRNAME = "etf_nav"
 DEFAULT_PUBLICATION_LAG_DAYS = 2
-
-
-@dataclass(frozen=True)
-class PremiumResult:
-    """某 ETF 在 asof 日**可观测**的最新溢价读数。"""
-
-    asset_code: str
-    observed_date: date  # 该溢价读数对应的交易日（严格早于 asof）
-    close: float
-    unit_nav: float
-    premium: float  # 0.0342 表示溢价 3.42%
-    observations: int
 
 
 class EtfPremiumStore:
@@ -126,22 +97,3 @@ class EtfPremiumStore:
         if lag < DEFAULT_PUBLICATION_LAG_DAYS:
             raise ValueError(f"QDII 净值发布滞后不得小于 {DEFAULT_PUBLICATION_LAG_DAYS} 个交易日。")
         return history.iloc[:-lag]
-
-    def premium_at(
-        self,
-        asset_id: str,
-        asof: date,
-        publication_lag_days: int = DEFAULT_PUBLICATION_LAG_DAYS,
-    ) -> PremiumResult | None:
-        history = self.observable_history(asset_id, asof, publication_lag_days)
-        if history.empty:
-            return None
-        row = history.iloc[-1]
-        return PremiumResult(
-            asset_code=self.asset_code(asset_id),
-            observed_date=history.index[-1],
-            close=float(row["close"]),
-            unit_nav=float(row["unit_nav"]),
-            premium=float(row["premium"]),
-            observations=int(len(history)),
-        )

@@ -18,9 +18,13 @@ def test_validation_matches_windows_runs_both_sensitivities_and_stops_on_failure
         return SimpleNamespace(returncode=int(failed), stdout="result", stderr="failure" if failed else "")
 
     monkeypatch.setattr("src.selection.subprocess.run", run)
-    results = run_platform_validation([path], "platform/scripts/run_platform_experiment.py", tmp_path)
+    baseline = tmp_path / "custom_base.yaml"
+    results = run_platform_validation([path], "platform/scripts/run_platform_experiment.py", tmp_path, baseline)
     assert len(results) == (3 if failure_index is None else failure_index + 1)
     assert [row["phase"] for row in results] == ["experiment", "candidate_sensitivity", "baseline_sensitivity"][:len(results)]
+    assert calls[0][calls[0].index("--baseline-config") + 1] == str(baseline)
+    if len(calls) == 3:
+        assert calls[2][calls[2].index("--config") + 1] == str(baseline)
     for command in calls:
         assert command[command.index("--start-date") + 1] == "2020-01-02"
         assert command[command.index("--end-date") + 1] == "2025-06-30"

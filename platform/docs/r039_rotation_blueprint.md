@@ -15,7 +15,7 @@ D1（纯动量+缓冲带）当日完成实现与全套验收：训练样本相�
 败因是鞭打与 V 型反转（非费用），详见 `platform/reports/R039_industry_rotation/20261101/report.md`
 与 `research-dashboard/notes/R039_industry_momentum_rotation.md`。
 
-处置：策略撤销注册（代码留 `strategies/rotation.py` research-only + pytest）；候选配置删除，
+策略撤销注册，候选配置已删除。策略与测试版本见[研究报告](../reports/R039_industry_rotation/20261101/report.md)。
 **基线 `domestic_industry_equal_weight.yaml` 与 16 只行业 ETF 全套数据链保留**。
 §5 迭代路线修订：D2 预计修不动鞭打主亏，不建议单独立项；卫星仓的下一个候选建议改为
 "行业池等权 + Swedroe 阈值带"（本课题基线 + R038 纪律，新编号立项）。

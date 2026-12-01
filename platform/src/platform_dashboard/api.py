@@ -17,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import FiniteFloat
 
 from src.platform_core.metrics import safe_float
+from src.platform_core.slippage import REQUIRED_SLIPPAGE_SCENARIOS
 
 from . import artifacts as data
 from .charts import DOWN, UP, chart, compare_charts, decomposition, line, performance
@@ -350,7 +351,7 @@ def compare(
             aligned = data.align_navs(nav_map, overlap_only=overlap, start_date=start)
     start_end = None if aligned.empty else [aligned["date"].min().date().isoformat(), aligned["date"].max().date().isoformat()]
     source = [{"id": run.run_id, **metrics_for(run, data.read_run_metrics(run.path))} for run in selected]
-    missing = [scenario for scenario in data.SLIPPAGE_SCENARIOS
+    missing = [scenario for scenario in REQUIRED_SLIPPAGE_SCENARIOS
                if all(item["slippage_scenario"] != scenario for item in source)]
     return {
         "series": {"performance": [], "yearly": [], "risk": []} if aligned.empty else compare_charts(aligned, mode == "return"),

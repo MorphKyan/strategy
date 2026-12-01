@@ -176,6 +176,19 @@ def test_reconcile_rejects_unknown_code(tmp_path: Path):
         portfolio.reconcile(holdings, cash=1000.0, asof_date="2024-01-30")
 
 
+def test_invalid_nav_ledger_prevents_reconcile_from_replacing_account(tmp_path: Path):
+    portfolio = _make_portfolio(tmp_path)
+    holdings = _write_holdings(tmp_path / "h.csv", ["AAA,300,10"])
+    portfolio.reconcile(holdings, cash=7000, asof_date="2024-01-29")
+    portfolio.real_nav_path.write_text("date,total_value\n2024-01-29,inf\n", encoding="utf-8")
+    before = portfolio.state_path.read_bytes(), portfolio.real_nav_path.read_bytes()
+
+    with pytest.raises(ValueError, match="估值总额"):
+        portfolio.reconcile(holdings, cash=8000, asof_date="2024-01-30")
+
+    assert (portfolio.state_path.read_bytes(), portfolio.real_nav_path.read_bytes()) == before
+
+
 @pytest.mark.parametrize("holdings,cash,flow", [
     (["AAA,nan,10"], 1000, 0),
     (["AAA,100,inf"], 1000, 0),

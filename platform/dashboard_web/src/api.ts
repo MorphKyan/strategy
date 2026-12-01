@@ -69,7 +69,7 @@ export function endpoint(path: string, params: Record<string, string | boolean |
   return query.size ? path + '?' + query : path
 }
 
-export async function get<T>(path: string, signal: AbortSignal): Promise<T> {
+async function fetchJson<T>(path: string, signal: AbortSignal): Promise<T> {
   const response = await fetch(path, { signal, cache: 'no-store' })
   if (!response.ok) {
     const body = await response.json().catch(() => null)
@@ -84,14 +84,14 @@ export function useResource<T>(path: () => string | undefined) {
   const loading = ref(Boolean(path()))
   const error = ref('')
   watch([computed(path), revision], async ([url], previous, onCleanup) => {
-    const request = new AbortController()
-    onCleanup(() => request.abort())
     if (url !== previous?.[0]) data.value = undefined
     loading.value = Boolean(url)
     error.value = ''
     if (!url) return
+    const request = new AbortController()
+    onCleanup(() => request.abort())
     try {
-      const value = await get<T>(url, request.signal)
+      const value = await fetchJson<T>(url, request.signal)
       if (!request.signal.aborted) data.value = value
     } catch (failure) {
       if (!request.signal.aborted) error.value = failure instanceof Error ? failure.message : '读取失败。'

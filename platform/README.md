@@ -62,6 +62,8 @@ Use `.\env\Scripts\python.exe` for venv/uv layouts, or substitute `.\env\python.
 
 The platform scripts change their working directory to `platform/`, so relative paths such as `configs/domestic_rolling_bond_10y.yaml`, `data/`, and `results/platform/` are platform-local.
 
+单独同步中债 30 年期国债财富指数时，从仓库根目录运行 `.\env\Scripts\python.exe platform\scripts\sync_index_benchmark_data.py --index CBA21801`。
+
 All generated markdown reports should be written in Chinese. Keep exact config paths, commands, CSV column names, and metric keys unchanged when they are used as machine-readable identifiers.
 
 ## 研究验证规则

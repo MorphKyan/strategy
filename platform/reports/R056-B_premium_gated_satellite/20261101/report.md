@@ -5,6 +5,8 @@
 > 前置：`reports/R056-A_qdii_premium_feasibility/20261101/report.md`（阶段 A/B/C 审计）
 > 相关：R038（核心仓固定权重+5/25 阈值带，实盘默认）、R050（行业卫星，Passed 但边际贡献为负）
 
+候选策略和测试可从 Git 版本 `a3ca3285363b23489748e5152c55bd304a8c3213` 查阅。候选 YAML 未随本报告归档，完整复现尚未验证。
+
 ---
 
 ## 1. 结论（先行）
@@ -44,11 +46,11 @@
 |---|---|---|
 | `scripts/fetch_etf_nav.py` | **新增**。ETF 历史净值入库 CLI，含分页截断防护与历史收缩保护 | **保留**（通用数据能力） |
 | `src/platform_core/etf_premium.py` | **新增**。溢价加载层，含净值发布滞后的前视防护 | **保留**（通用数据能力） |
-| `src/platform_core/strategies/premium_gated_satellite.py` | 新增候选策略 | **保留但撤销注册**（research-only） |
+| `src/platform_core/strategies/premium_gated_satellite.py` | 新增候选策略 | 撤销注册，实现保存在历史 Git 版本 |
 | `src/platform_core/strategy.py` | 注册后按 Hard Rule 3 撤销，留失败说明 | — |
 | `configs/r10_core_satellite_no_gate.yaml` | **新增**。B 臂配置 | **保留**（验收通过） |
 | `configs/r10_core_satellite_premium_gated.yaml` | A 臂候选配置 | **已删除**（Failed，且引用已撤销注册的策略） |
-| `tests/test_platform_premium_gate.py` | 12 个单元测试（前视防护 6 + 策略行为 6） | 保留 |
+| `tests/test_platform_premium_gate.py` | 前视防护与策略行为测试 | 前视防护用例迁至 `tests/test_etf_premium.py`，策略用例保存在历史 Git 版本 |
 | `data/etf_nav/{513100,513500,513030,159920}.csv` | 净值数据链 | 保留 |
 
 全量测试 `140 passed`，无回归。
@@ -258,7 +260,7 @@ A 候选训练段已 Failed，按 `AGENTS.md` **不运行冻结样本**。仅 B 
 
 ## 11. 建议
 
-1. **A 候选（溢价闸门）判 Failed，撤销注册**，策略文件保留为 research-only。
+1. **A 候选（溢价闸门）判 Failed，撤销注册**。实现保存在历史 Git 版本。
    若复研，必须重新预注册设计——本报告的分布诊断**不得**用于挑一个新的 `premium_cap`，
    那属于 post-hoc tuning。
 2. **B 配置 `r10_core_satellite_no_gate.yaml` 保留**，作为中高波配置的候选。

@@ -15,9 +15,8 @@
 败因为 §2.5 事先声明的**价值陷阱**在成长行情中被放大：涨幅前三的 5G通信(+160.7%)、
 半导体(+113.2%)、科技(+95.4%) 全因 PB 分位偏高被回避。
 
-处置：策略按 Hard Rule 3 撤销注册（代码留 `strategies/value_rotation.py` research-only + pytest），
-候选配置删除；基线、行业 ETF 数据链、**估值数据链全部保留**。
-完整结果见 `platform/reports/R049_value_rotation/20261101/report.md`。
+策略按 Hard Rule 3 撤销注册，候选配置已删除。基线、行业 ETF 数据及估值入库工具可继续使用。
+完整结果与历史代码版本见[研究报告](../reports/R049_value_rotation/20261101/report.md)。
 
 **过程中修复的两个平台级缺陷（比策略本身更有价值）**：
 ① `execution.py` 份额折算后清仓超卖导致仓位永远清不掉（影响所有策略，含实盘）；

@@ -4,6 +4,7 @@ pytest
 matplotlib
 seaborn
 finshare
+akshare
 fastapi==0.165.0
 uvicorn==0.54.0
 plotly==7.2.0

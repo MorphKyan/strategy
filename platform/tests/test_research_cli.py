@@ -86,6 +86,21 @@ def test_sensitivity_start_dates_and_default_scenarios(tmp_path, monkeypatch, sp
     assert not (tmp_path / "reports").exists()
 
 
+def test_sensitivity_without_common_dates_exits_before_writing_outputs(tmp_path, monkeypatch):
+    module = _script("run_sensitivity", monkeypatch)
+    monkeypatch.setattr(module, "ROOT", tmp_path)
+    monkeypatch.setattr(module, "calendar_for_config", lambda config: [])
+    path = tmp_path / "config.yaml"
+    path.write_text("strategy: {strategy_name: monthly_equal_weight}\n", encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["run", "--config", str(path)])
+
+    with pytest.raises(SystemExit) as error:
+        module.main()
+
+    assert error.value.code == 2
+    assert not (tmp_path / "results").exists()
+
+
 def test_sim_cli_resumes_existing_portfolio_without_resetting_checkpoint(tmp_path, monkeypatch):
     module = _script("run_sim_portfolio", monkeypatch)
     path = tmp_path / "config.yaml"

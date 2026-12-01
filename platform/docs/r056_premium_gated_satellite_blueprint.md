@@ -124,4 +124,4 @@ R039（行业动量）与 R049（行业估值）双双 Failed，R050 虽 Passed 
 
 保留产物：`scripts/fetch_etf_nav.py`、`src/platform_core/etf_premium.py`、
 `configs/r10_core_satellite_no_gate.yaml`、`data/etf_nav/*.csv`。
-策略文件 `premium_gated_satellite.py` 保留为 research-only（已撤销注册）。
+溢价闸门策略已撤销注册，历史代码版本见[研究报告](../reports/R056-B_premium_gated_satellite/20261101/report.md)。

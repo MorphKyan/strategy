@@ -81,7 +81,6 @@ def process_strategy_day(
         orders, trades = execution.apply_target(
             current_date=context.date, state=state, assets=context.assets, bars=context.bars,
             target=pending, cooldown_days=int(context.runtime.get("cooldown_days", 0)),
-            close_absent_positions=False,
             skipped_orders=skipped_orders,
         )
     target = strategy.generate_targets(context)
@@ -166,7 +165,9 @@ class PlatformBacktestEngine:
         portfolio = self.config.get("portfolio", {})
         initial_equity = float(portfolio.get("initial_equity") or portfolio.get("initial_cash") or 1.0)
 
-        for current_date in self.data.calendar:
+        processing_dates = self.data.calendar.copy()
+        self.data.extend_calendar()
+        for current_date in processing_dates:
             # 1. Process Splits（在 split_date 后首个真实交易日生效，见 corporate_actions）
             apply_due_splits(self.splits, state, self.code_to_asset_id, current_date)
 
@@ -211,7 +212,7 @@ class PlatformBacktestEngine:
                 )
 
             state.last_date = current_date
-            if daily_checkpoints or current_date == self.data.calendar[-1]:
+            if daily_checkpoints or current_date == processing_dates[-1]:
                 checkpoint_path = self.checkpoint_dir / f"{date_str(current_date)}.json"
                 write_json(checkpoint_path, state.to_dict())
                 self.store.add_checkpoint(self.run_id, date_str(current_date), checkpoint_path)

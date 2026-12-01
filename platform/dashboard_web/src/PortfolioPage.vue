@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { BriefcaseBusiness, CalendarDays, ChevronDown, Coins, TrendingDown, TrendingUp, Wallet } from '@lucide/vue'
-import { computed, inject, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { endpoint, formatNumber, formatPercent, formatQuantity, get, kindLabel, metricText, performanceClass, portfolioQuery, useResource, useTemporary, type Analysis, type Mode, type NamedTable, type Period, type Portfolio, type PortfolioDetail, type Run } from './api'
+import { endpoint, formatNumber, formatPercent, formatQuantity, kindLabel, metricText, performanceClass, portfolioQuery, useResource, useTemporary, type Analysis, type Mode, type NamedTable, type Period, type Portfolio, type PortfolioDetail, type Run } from './api'
 import NavChart from './NavChart.vue'
 import AnalysisPanels from './AnalysisPanels.vue'
 import DataTable from './DataTable.vue'
@@ -11,14 +11,9 @@ import StatusMessage from './StatusMessage.vue'
 
 const route = useRoute()
 const router = useRouter()
-const revision = inject('refresh', ref(0))
 type Choice = Pick<Portfolio, 'kind' | 'id'>
-const choices = ref<Choice[]>([])
-const data = ref<PortfolioDetail>()
-const error = ref('')
-const listError = ref('')
-const loadingChoices = ref(true)
-const loadingDetail = ref(false)
+const { data: choiceList, loading: loadingChoices, error: listError } = useResource<Choice[]>(() => '/api/portfolios')
+const choices = computed(() => choiceList.value ?? [])
 const period = ref<Period>('全部')
 const periods: Period[] = ['全部', '近1月', '近3月', '近1年']
 const mode = ref<'nav' | 'drawdown'>('nav')
@@ -32,49 +27,19 @@ const temporary = useTemporary()
 const runs = useResource<Run[]>(() => section.value === 'performance'
   ? endpoint('/api/runs', { include_temporary: temporary.value }) : undefined)
 
-watch(revision, async (_, __, onCleanup) => {
-  const request = new AbortController()
-  onCleanup(() => request.abort())
-  listError.value = ''
-  loadingChoices.value = true
-  try {
-    choices.value = await get<Choice[]>('/api/portfolios', request.signal)
-  } catch (failure) {
-    if (!request.signal.aborted) listError.value = failure instanceof Error ? failure.message : '组合列表读取失败。'
-  } finally {
-    if (!request.signal.aborted) loadingChoices.value = false
-  }
-}, { immediate: true })
-
 const choiceKey = (item: Choice) => `${item.kind}:${item.id}`
 const selection = computed<Choice | undefined>(() => {
   const { kind, id } = route.query
-  if ((kind === 'live' || kind === 'sim') && typeof id === 'string') return { kind, id }
+  if ((kind === 'live' || kind === 'sim') && typeof id === 'string' && id) return { kind, id }
   return choices.value[0]
 })
 
-watch([() => selection.value?.kind, () => selection.value?.id, revision], async ([kind, id], previous, onCleanup) => {
-  const request = new AbortController()
-  onCleanup(() => request.abort())
-  error.value = ''
-  if (!previous || kind !== previous[0] || id !== previous[1]) {
-    period.value = '全部'
-    benchmark.value = ''
-    data.value = undefined
-  }
-  if (!kind || !id) {
-    loadingDetail.value = false
-    return
-  }
-  loadingDetail.value = true
-  try {
-    data.value = await get<PortfolioDetail>(`/api/portfolio?${new URLSearchParams({ kind, id })}`, request.signal)
-  } catch (failure) {
-    if (!request.signal.aborted) error.value = failure instanceof Error ? failure.message : '组合详情读取失败。'
-  } finally {
-    if (!request.signal.aborted) loadingDetail.value = false
-  }
-}, { immediate: true })
+const detailUrl = computed(() => selection.value && endpoint('/api/portfolio', selection.value))
+watch(detailUrl, () => {
+  period.value = '全部'
+  benchmark.value = ''
+})
+const { data, loading: loadingDetail, error } = useResource<PortfolioDetail>(() => detailUrl.value)
 
 function choose(event: Event) {
   const value = (event.target as HTMLSelectElement).value

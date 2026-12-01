@@ -44,7 +44,7 @@ const analysis = useResource<Analysis>(() => {
     asset: section.value === 'rebalance' && asset.value ? asset.value : undefined,
   })
 })
-const layoutMetrics = computed(() => metrics.filter(([key]) => !['execution_slippage', 'slippage_scenario'].includes(key)))
+const layoutMetrics = metrics.filter(([key]) => key !== 'execution_slippage' && key !== 'slippage_scenario')
 const splitRows = computed(() => {
   const split = detail.data.value?.split
   return split ? metrics.slice(1, 5).map(([key, label, format]) => ({

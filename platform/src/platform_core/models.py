@@ -27,7 +27,6 @@ class Asset:
     name: str
     asset_type: str = "etf"
     exchange: str = "CN"
-    currency: str = "CNY"
     lot_size: int = 100
     price_limit_pct: float | None = 0.10
 
@@ -52,12 +51,10 @@ class Bar:
     high: float
     low: float
     close: float
-    volume: float = 0.0
     amount: float = 0.0
     limit_up: float | None = None
     limit_down: float | None = None
     is_suspended: bool = False
-    adj_close: float = 0.0
 
 
 @dataclass
