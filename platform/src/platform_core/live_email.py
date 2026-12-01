@@ -4,7 +4,6 @@ from __future__ import annotations
 import html
 import io
 import json
-from datetime import date
 from pathlib import Path
 
 import numpy as np
@@ -13,6 +12,7 @@ from src.platform_core.data import LocalCsvBarData
 from src.platform_core.data_store import assets_from_config
 from src.platform_core.metrics import _annualized_growth
 from src.platform_core.notify import markdown_to_html
+from src.platform_core.runtime_config import market_data_dir
 
 COLORS = ["#56B4E9", "#009E73", "#E69F00", "#0072B2", "#D55E00", "#CC79A7"]
 SHORT_NAMES = {"510300": "沪深300", "563020": "红利低波", "518880": "黄金",
@@ -28,26 +28,17 @@ def load_daily_history(config: dict, portfolio_dir: Path, asof: str, *, fill_mis
     fields = ["total_value", "unit_nav", "cash", "external_flow"]
     if not np.isfinite(nav[fields]).all().all() or (nav[["total_value", "unit_nav"]] <= 0).any().any():
         raise ValueError("净值、现金或资金流无效")
-    assets = config["assets"]
-    codes = [str(a["code"]) for a in assets]
-    if not codes or len(codes) != len(set(codes)):
-        raise ValueError("账户需要不同的配置资产")
-    data_config = config.get("data", {})
-    market = LocalCsvBarData(data_config.get("market_store_dir") or data_config.get("data_dir", "data"),
-                             assets_from_config(assets))
-    raw, adjusted, latest_dates = {}, {}, set()
+    assets = assets_from_config(config["assets"])
+    if not assets:
+        raise ValueError("账户至少需要一个配置资产")
+    codes = [asset.code for asset in assets]
+    market = LocalCsvBarData(market_data_dir(config), assets)
+    raw, adjusted = {}, {}
     for asset in assets:
-        code = str(asset["code"])
-        frame = market.frames[asset["asset_id"]]
-        latest = pd.Timestamp(frame.index[-1])
-        latest_dates.add(latest)
-        if (pd.Timestamp(date.today()) - latest).days > 7:
-            raise ValueError(f"{code} 行情超过7自然日")
-        frame = frame.copy()
-        frame.index = pd.to_datetime(frame.index)
-        raw[code], adjusted[code] = frame.close, frame.adj_close
-    if len(latest_dates) != 1:
-        raise ValueError("成分行情最新日期不一致")
+        frame = market.frames[asset.asset_id]
+        dates = pd.to_datetime(frame.index)
+        raw[asset.code] = frame["close"].set_axis(dates)
+        adjusted[asset.code] = frame["adj_close"].set_axis(dates)
     prices = pd.DataFrame(raw).loc[nav.index[0]:nav.index[-1]]
     missing = prices.index.difference(nav.index)
     if prices.isna().any().any() or not nav.index.isin(prices.index).all() or (len(missing) and not fill_missing):
@@ -104,7 +95,7 @@ def load_daily_history(config: dict, portfolio_dir: Path, asof: str, *, fill_mis
 
     # 每日环路自动股息存于状态，而人工确认的旧股息存于流水；按资产与日期去重。
     state = json.loads((portfolio_dir / "portfolio_state.json").read_text(encoding="utf-8"))
-    asset_codes = {a["asset_id"]: str(a["code"]) for a in assets}
+    asset_codes = {asset.asset_id: asset.code for asset in assets}
     for event in state.get("live_accounting", {}).get("dividends", {}).values():
         code = asset_codes[event["asset_id"]]
         amount = float(event["amount"])

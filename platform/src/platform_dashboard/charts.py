@@ -8,7 +8,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import plotly.io as pio
 
-from .artifacts import downsample_timeseries, nav_analytics, rebase_benchmark, window_start_date
+from .analytics import downsample_timeseries, nav_analytics, rebase_benchmark, window_start_date
 
 UP = "#c62828"
 DOWN = "#167147"

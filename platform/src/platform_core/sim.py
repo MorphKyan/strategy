@@ -12,11 +12,13 @@ from src.platform_core.corporate_actions import (
 )
 from src.platform_core.data import LocalCsvBarData
 from src.platform_core.data_store import MarketDataStore, assets_from_config
-from src.platform_core.engine import initialize_strategy, load_checkpoint, load_strategy_config, process_strategy_day
 from src.platform_core.execution import ExecutionConfig, ExecutionEngine
 from src.platform_core.models import PortfolioState, date_str, parse_date
-from src.platform_core.storage import InMemoryStore, SQLiteStore, write_csv_rows, write_json
+from src.platform_core.runtime_config import market_data_dir
+from src.platform_core.storage import InMemoryStore, SQLiteStore, load_checkpoint, write_csv_rows, write_json
 from src.platform_core.strategy import StrategyContext
+from src.platform_core.strategy_registry import load_strategy_config
+from src.platform_core.strategy_runtime import initialize_strategy, process_strategy_day
 
 
 @dataclass
@@ -42,9 +44,9 @@ class SimPortfolio:
         self.state_path = self.portfolio_dir / "portfolio_state.json"
         self.committed_run_ids: list[str] = []
 
-        data_config = config.get("data", {})
+        data_config = config.get("data") or {}
         self.data_fetch = bool(data_config.get("fetch", False))
-        self.market_dir = data_config.get("market_store_dir") or data_config.get("data_dir", "data")
+        self.market_dir = market_data_dir(config)
 
         self.execution = ExecutionEngine(ExecutionConfig.from_config(config.get("execution", {})))
         self.code_to_asset_id = {asset.code: asset_id for asset_id, asset in self.assets.items()}

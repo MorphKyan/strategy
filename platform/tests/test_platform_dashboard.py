@@ -6,15 +6,26 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from src.platform_dashboard.artifacts import (
-    RunRecord,
+from src.platform_dashboard.analytics import (
     align_navs,
     asset_code,
     build_weighted_portfolio,
     business_days_behind,
+    downsample_timeseries,
+    max_drawdown,
+    nav_analytics,
+    nav_summary_metrics,
+    position_weights,
+    portfolio_risk_analysis,
+    rebalance_events,
+    rebase_benchmark,
+    trailing_returns,
+    window_start_date,
+)
+from src.platform_dashboard.artifacts import (
+    RunRecord,
     discover_configs,
     discover_portfolios,
-    downsample_timeseries,
     discover_runs,
     effective_nav_start_date,
     filter_runs,
@@ -22,10 +33,6 @@ from src.platform_dashboard.artifacts import (
     latest_ticket,
     market_history_for_window,
     infer_slippage_scenario,
-    max_drawdown,
-    nav_analytics,
-    nav_summary_metrics,
-    position_weights,
     read_live_executions,
     read_portfolio_nav,
     read_run_metrics,
@@ -33,11 +40,6 @@ from src.platform_dashboard.artifacts import (
     read_run_table,
     read_corporate_actions,
     read_market_history,
-    portfolio_risk_analysis,
-    rebalance_events,
-    rebase_benchmark,
-    trailing_returns,
-    window_start_date,
 )
 
 
@@ -58,6 +60,9 @@ strategy:
 """,
         encoding="utf-8",
     )
+    archive = config_dir / "archive"
+    archive.mkdir()
+    (archive / "sample.yaml").write_bytes((config_dir / "sample.yaml").read_bytes())
     records = discover_configs(tmp_path)
     assert len(records) == 1
     assert records[0].run_name == "sample_run"
@@ -420,7 +425,7 @@ def test_rebalance_charts_and_events_show_only_filled_orders(tmp_path, monkeypat
          "asset_id": "510500", "side": "BUY", "price": 9},
     ])
     orders.to_csv(tmp_path / "orders.csv", index=False)
-    monkeypatch.setattr(api.data, "read_market_history", lambda *_: pd.DataFrame({
+    monkeypatch.setattr(api.artifacts, "read_market_history", lambda *_: pd.DataFrame({
         "trade_date": pd.to_datetime(["2025-01-03", "2025-01-06"]), "close": [10, 9],
     }))
     run = RunRecord("test", tmp_path, "2025-01-06", "2025-01-02", "2025-01-06", {}, {})

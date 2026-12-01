@@ -7,7 +7,8 @@ import pandas as pd
 from scipy.optimize import minimize
 
 from src.platform_core.models import TargetPortfolio
-from src.platform_core.strategy import RiskParityStrategy, StrategyContext
+from src.platform_core.strategies.risk_parity import RiskParityStrategy
+from src.platform_core.strategy import StrategyContext
 from src.platform_core.strategies.expected_shortfall import RiskParityExpectedShortfallFixedBudgetStrategy as ES
 
 class RiskParityMacroFactorStrategy(RiskParityStrategy):

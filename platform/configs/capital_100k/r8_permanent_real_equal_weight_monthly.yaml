@@ -54,7 +54,6 @@ output:
   results_dir: results/backtests
 strategy:
   strategy_name: monthly_equal_weight
-  strategy_version_id: null
   cancel_pending_on_start: false
   params:
     rebalance_on_start: true

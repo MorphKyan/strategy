@@ -11,22 +11,22 @@ if str(ROOT) not in sys.path:
 os.chdir(ROOT)
 
 from src.platform_core.data_store import MarketDataStore, assets_from_config
+from src.platform_core.runtime_config import market_data_dir
 from src.platform_core.sync_universe import etf_assets
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Sync platform market/fundamental data into the local standard store.")
+    parser = argparse.ArgumentParser(description="Sync quotes and ETF corporate actions into the local data directory.")
     parser.add_argument("--config", default="configs/domestic_rolling_bond_10y.yaml", help="Platform YAML config path.")
     parser.add_argument("--fetch", action="store_true", help="Call Finshare. Without this flag, only validate local standard data.")
     args = parser.parse_args()
 
     config_path = (ROOT / args.config).resolve()
     config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-    data_config = config.get("data", {})
     assets = assets_from_config(config.get("assets", []))
     backtest = config.get("backtest") or {}
 
-    market_dir = data_config.get("market_store_dir") or data_config.get("data_dir", "data")
+    market_dir = market_data_dir(config)
 
     market_report = MarketDataStore(market_dir).sync_assets(
         assets,

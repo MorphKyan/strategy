@@ -9,13 +9,19 @@ import yaml
 EXCLUDED_CONFIG_DIRS = {"archive", "archived", "generated"}
 
 
+def is_fixed_config_path(path: Path, config_dir: Path) -> bool:
+    if path.suffix not in {".yaml", ".yml"} or not path.is_relative_to(config_dir):
+        return False
+    return EXCLUDED_CONFIG_DIRS.isdisjoint(path.relative_to(config_dir).parts)
+
+
 def discover_fixed_configs(config_dir: str | Path) -> list[Path]:
-    """Return fixed platform YAML configs, excluding generated/archived trees."""
+    """Find the reusable configs shared by sync, provenance and the dashboard."""
     root = Path(config_dir)
     return sorted(
         path
-        for path in root.rglob("*.yaml")
-        if not EXCLUDED_CONFIG_DIRS.intersection(path.relative_to(root).parts)
+        for path in root.rglob("*")
+        if is_fixed_config_path(path, root) and path.is_file()
     )
 
 

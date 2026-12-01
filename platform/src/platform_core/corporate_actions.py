@@ -20,6 +20,7 @@ from typing import Any
 import pandas as pd
 
 from src.platform_core.models import PortfolioState, parse_date
+from src.platform_core.runtime_config import market_data_dir
 
 
 def load_corporate_actions(config: dict[str, Any], kind: str) -> list[dict[str, Any]]:
@@ -27,9 +28,8 @@ def load_corporate_actions(config: dict[str, Any], kind: str) -> list[dict[str, 
     if kind not in {"dividends", "splits"}:
         raise ValueError(f"Unknown corporate-action kind: {kind}")
     data = config.get("data") or {}
-    directory = data.get("market_store_dir") or data.get("data_dir") or Path(__file__).resolve().parents[2] / "data"
     override = data.get(f"{kind}_csv")
-    path = Path(override) if override else Path(directory) / f"platform_{kind}.csv"
+    path = Path(override) if override else market_data_dir(config) / f"platform_{kind}.csv"
     if not path.exists() and not override:
         return []
     frame = pd.read_csv(path, dtype={"code": str})

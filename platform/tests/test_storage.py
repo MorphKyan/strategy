@@ -3,7 +3,8 @@ import json
 import pytest
 
 from src.platform_core.storage import InMemoryStore, SQLiteStore, write_csv_rows, write_json
-from src.platform_core.strategy import MonthlyEqualWeightStrategy, Strategy
+from src.platform_core.strategies.fixed_weight import MonthlyEqualWeightStrategy
+from src.platform_core.strategy import Strategy
 
 
 @pytest.mark.parametrize("payload,error", [({"bad": object()}, TypeError), ({"bad": float("nan")}, ValueError)])

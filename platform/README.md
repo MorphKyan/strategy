@@ -17,8 +17,10 @@ This directory contains the daily event-driven backtest, simulated portfolio, li
   - `models.py`: assets, bars, positions, orders, trades, portfolio state.
   - `engine.py`: daily event-driven backtest engine.
   - `execution.py`: target-weight execution, fees, lot sizing, suspension and price-limit checks.
-  - `strategy.py`: platform strategy API and built-in strategies.
-  - `data.py`, `data_store.py`, `data_sources.py`: local CSV data, normalization, and Finshare integration.
+  - `strategy.py`: strategy interface and decision context.
+  - `strategy_runtime.py`: shared daily strategy execution for backtest and simulation.
+  - `strategies/`: allocation algorithms, registered in `strategy_registry.py`.
+  - `data.py`, `data_store.py`, `data_sources.py`: validated market snapshots, CSV storage, and Finshare integration.
   - `metrics.py`: research-grade metrics computed from platform artifacts.
   - `visualization.py`: low-coupling chart rendering from persisted CSV artifacts.
   - `experiment.py`: experiment orchestration and report/archive writing.
@@ -83,7 +85,7 @@ All generated markdown reports should be written in Chinese. Keep exact config p
 - Cash, position, cost-basis, pending-intent, and cooldown state.
 - Fee, lot-size, suspension, limit-up, and limit-down execution checks.
 - Retry, cancel, or mark-failed handling for unfilled intents.
-- Built-in equal-weight, fundamental-filtered equal-weight, risk-parity, and EWMA risk-parity strategies.
+- Built-in equal-weight, fixed-weight, and risk-parity strategies with several risk estimators.
 - Point-in-time fundamental filtering where local fundamental data exists.
 - SQLite metadata for strategy versions, backtests, checkpoints, simulated portfolios, and references.
 - Standardized experiment reports with optional baseline comparison under `results/temporary_backtests/experiments/summaries/`.

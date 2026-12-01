@@ -62,6 +62,23 @@ def test_bounded_window_retains_previous_close_for_first_day_limits(tmp_path):
     assert not trades and orders[0].reason == "limit_up"
 
 
+def test_reused_market_snapshot_preserves_window_limits_and_isolates_calendar(tmp_path):
+    pd.DataFrame({"trade_date": ["2024-01-30", "2024-01-31", "2024-02-02"],
+                  "close": [10, 11, 12], "volume": 100}).to_csv(tmp_path / "A.csv", index=False)
+    snapshot = LocalCsvBarData(tmp_path, [Asset("A", "A", "A")])
+    first = snapshot.with_window("2024-01-31", "2024-01-31")
+    second = snapshot.with_window("2024-01-31", "2024-01-31")
+
+    first.extend_calendar()
+    first.frames["A"].loc[date(2024, 1, 31), "close"] = 99
+    assert first.calendar == [date(2024, 1, 31), date(2024, 2, 2)]
+    assert second.calendar == [date(2024, 1, 31)]
+    assert not second.bars_on(date(2024, 1, 30))
+    bar = second.bars_on(date(2024, 1, 31))["A"]
+    assert (bar.close, bar.limit_up) == (11, 11)
+    assert len(snapshot.calendar) == 3
+
+
 def test_historical_window_still_checks_complete_local_snapshot(tmp_path, monkeypatch):
     monkeypatch.setattr("src.platform_core.data.validate_market_dates", validate_market_dates)
     monkeypatch.setattr("src.platform_core.data.date", SimpleNamespace(today=lambda: date(2026, 10, 29)))

@@ -27,8 +27,8 @@ os.chdir(PLATFORM_ROOT)
 
 from src.platform_core.data import LocalCsvBarData  # noqa: E402
 from src.platform_core.data_store import assets_from_config, validate_market_dates  # noqa: E402
-from src.platform_core.engine import load_strategy_config  # noqa: E402
-from src.platform_core.strategy import RiskParityStrategy  # noqa: E402
+from src.platform_core.strategy_registry import load_strategy_config  # noqa: E402
+from src.platform_core.strategies.risk_parity import RiskParityStrategy  # noqa: E402
 from src.platform_core.strategies.expected_shortfall import (  # noqa: E402
     RiskParityExpectedShortfallFixedBudgetStrategy,
 )

@@ -9,6 +9,7 @@ from typing import Any
 
 import yaml
 
+from src.platform_core.data import LocalCsvBarData, load_backtest_market
 from src.platform_core.engine import PlatformBacktestEngine, PlatformBacktestResult
 from src.platform_core.metrics import OOS_START_DATE, TRAINING_END_DATE, build_platform_metrics, comparison_metrics
 from src.platform_core.runtime_config import apply_runtime_dates
@@ -39,13 +40,15 @@ def run_backtest(
     store: InMemoryStore | SQLiteStore,
     raw_root: str | Path,
     render_charts: bool = True,
+    *,
+    market: LocalCsvBarData | None = None,
 ) -> PlatformBacktestResult:
     runtime_config = copy.deepcopy(config)
     platform = runtime_config.setdefault("platform", {})
     base_name = platform.get("run_name") or strategy_name(runtime_config)
     platform["run_name"] = f"{base_name}_{label}"
     output_root = Path(raw_root) / strategy_name(runtime_config)
-    result = PlatformBacktestEngine(config=runtime_config, store=store, output_dir=output_root).run()
+    result = PlatformBacktestEngine(config=runtime_config, store=store, output_dir=output_root, market=market).run()
     result.metrics = build_platform_metrics(result.output_dir)
     if render_charts:
         chart_paths = render_platform_charts(result.output_dir)
@@ -210,6 +213,14 @@ def run_platform_experiment(
         if baseline_config is not None:
             baseline_config = apply_slippage_scenario(baseline_config, slippage_scenario)
 
+    candidate_market = load_backtest_market(candidate_config)
+    baseline_market = None
+    if baseline_config is not None:
+        if baseline_config_path.resolve() == candidate_config_path.resolve():
+            baseline_market = candidate_market
+        else:
+            baseline_market = load_backtest_market(baseline_config)
+
     resolved_name = experiment_name or strategy_name(candidate_config)
     if slippage_scenario is not None:
         resolved_name = f"{resolved_name}_{slippage_scenario}"
@@ -222,10 +233,12 @@ def run_platform_experiment(
     enable_db = (candidate_config.get("backtest") or {}).get("enable_database", False)
     store = SQLiteStore(db_path) if enable_db else InMemoryStore()
     try:
-        candidate = run_backtest(candidate_config, "candidate", store, raw_dir, render_charts=render_charts)
+        candidate = run_backtest(candidate_config, "candidate", store, raw_dir,
+                                 render_charts=render_charts, market=candidate_market)
         baseline = None
         if baseline_config is not None:
-            baseline = run_backtest(baseline_config, "baseline", store, raw_dir, render_charts=render_charts)
+            baseline = run_backtest(baseline_config, "baseline", store, raw_dir,
+                                    render_charts=render_charts, market=baseline_market)
     finally:
         store.close()
 
@@ -266,10 +279,7 @@ def run_platform_experiment(
         ), encoding="utf-8",
     )
     shutil.copy2(candidate_config_path, report_dir / "candidate_config.yaml")
-    if baseline is not None and baseline_config_path:
-        shutil.copy2(baseline_config_path, report_dir / "baseline_config.yaml")
-    (report_dir / "latest_candidate_raw_results_path.txt").write_text(str(candidate.output_dir), encoding="utf-8")
     if baseline is not None:
-        (report_dir / "latest_baseline_raw_results_path.txt").write_text(str(baseline.output_dir), encoding="utf-8")
+        shutil.copy2(baseline_config_path, report_dir / "baseline_config.yaml")
 
     return ExperimentResult(report_dir=report_dir, candidate=candidate, baseline=baseline, metrics_path=metrics_path, report_path=report_path)

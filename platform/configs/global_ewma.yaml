@@ -59,7 +59,6 @@ output:
   results_dir: results/backtests
 strategy:
   strategy_name: risk_parity_lw_cov
-  strategy_version_id: null
   cancel_pending_on_start: false
   params:
     rebalance_frequency: daily

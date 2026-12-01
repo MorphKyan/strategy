@@ -592,20 +592,23 @@ def run_platform_validation(
     experiment_script = repo_root / platform_script
     sensitivity_script = experiment_script.with_name("run_sensitivity.py")
     baseline = str(baseline_config_path)
+    validated_baseline_windows: set[tuple[str, str]] = set()
     for config_path in config_paths:
         backtest = yaml.safe_load(config_path.read_text(encoding="utf-8")).get("backtest", {})
         if not backtest.get("start_date") or not backtest.get("end_date"):
             raise ValueError(f"平台验证需要明确的样本起止日期: {config_path}")
+        window = str(backtest["start_date"]), str(backtest["end_date"])
         common_args = [
-            "--start-date", str(backtest["start_date"]),
-            "--end-date", str(backtest["end_date"]),
+            "--start-date", window[0],
+            "--end-date", window[1],
             "--slippage-scenario", "standard",
         ]
         jobs = [
             ("experiment", experiment_script, str(config_path), ["--baseline-config", baseline]),
             ("candidate_sensitivity", sensitivity_script, str(config_path), ["--calendar-month-step", "1"]),
-            ("baseline_sensitivity", sensitivity_script, baseline, ["--calendar-month-step", "1"]),
         ]
+        if window not in validated_baseline_windows:
+            jobs.append(("baseline_sensitivity", sensitivity_script, baseline, ["--calendar-month-step", "1"]))
         for phase, script, config, options in jobs:
             command = [sys.executable, str(script), "--config", config, *options, *common_args]
             completed = subprocess.run(command, cwd=repo_root, capture_output=True, text=True,
@@ -614,4 +617,5 @@ def run_platform_validation(
                             "returncode": completed.returncode, "stdout": completed.stdout, "stderr": completed.stderr})
             if completed.returncode:
                 return results
+        validated_baseline_windows.add(window)
     return results

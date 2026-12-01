@@ -10,6 +10,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 os.chdir(ROOT)
 
+from src.platform_core.data import load_backtest_market
 from src.platform_core.engine import PlatformBacktestEngine
 from src.platform_core.runtime_config import apply_runtime_dates
 from src.platform_core.slippage import REQUIRED_SLIPPAGE_SCENARIOS, apply_slippage_scenario, resolve_slippage_scenarios
@@ -37,6 +38,7 @@ def main() -> int:
 
     base_config = apply_runtime_dates(yaml.safe_load(config_path.read_text(encoding="utf-8")),
                                       start_date=args.start_date, end_date=args.end_date)
+    market = load_backtest_market(base_config)
     enable_db = (base_config.get("backtest") or {}).get("enable_database", False)
     store = SQLiteStore(db_path) if enable_db else InMemoryStore()
     try:
@@ -45,7 +47,7 @@ def main() -> int:
         for scenario in scenario_names:
             config = apply_slippage_scenario(base_config, scenario)
             result = PlatformBacktestEngine(config=config, store=store, output_dir=output_dir,
-                                           config_path=config_path).run()
+                                           config_path=config_path, market=market).run()
             results.append((scenario, result))
     finally:
         store.close()

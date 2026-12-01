@@ -8,14 +8,13 @@ import numpy as np
 import pandas as pd
 
 from src.platform_core.models import Asset, Bar, PortfolioState, Position, TargetPortfolio
-from src.platform_core.strategy import (
-    AdaptiveRiskDeviationVolatilityTriggeredStrategy,
+from src.platform_core.strategies.adaptive_risk_parity import AdaptiveRiskDeviationVolatilityTriggeredStrategy
+from src.platform_core.strategies.risk_parity import (
     RiskParityStrategy,
     RiskParityEWMAStrategy,
     RiskParityEWMADrawdownRecoveryStrategy,
-    Strategy,
-    StrategyContext,
 )
+from src.platform_core.strategy import Strategy, StrategyContext
 from src.platform_core.strategy_registry import get_strategy_class
 from src.platform_core.strategies.fixed_weight import FixedWeightThresholdStrategy
 

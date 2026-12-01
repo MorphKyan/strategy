@@ -35,7 +35,6 @@ logger = logging.getLogger(__name__)
 
 from src.platform_core.data import LocalCsvBarData
 from src.platform_core.data_store import MarketDataStore, assets_from_config, write_csv_stable
-from src.platform_core.engine import load_strategy_config
 from src.platform_core.live_dividends import apply_dividends, expected_income
 from src.platform_core.execution import ExecutionConfig, ExecutionEngine
 from src.platform_core.models import (
@@ -47,7 +46,8 @@ from src.platform_core.models import (
     parse_date,
 )
 from src.platform_core.strategy import StrategyContext
-from src.platform_core.strategy_registry import get_strategy_class
+from src.platform_core.strategy_registry import get_strategy_class, load_strategy_config
+from src.platform_core.runtime_config import market_data_dir
 from src.platform_core.storage import stable_hash, strategy_source, write_json
 
 
@@ -107,9 +107,9 @@ class LivePortfolio:
         self.code_to_asset_id = {asset.code: asset_id for asset_id, asset in self.assets.items()}
         self.strategy_config = load_strategy_config(config.get("strategy"))
 
-        data_config = config.get("data", {})
+        data_config = config.get("data") or {}
         self.data_fetch = bool(data_config.get("fetch", False))
-        self.market_dir = data_config.get("market_store_dir") or data_config.get("data_dir", "data")
+        self.market_dir = market_data_dir(config)
 
         live_config = config.get("live", {}) or {}
         # 已实现损益与成交流水、自动股息之间的核对容差（元）。
@@ -147,13 +147,17 @@ class LivePortfolio:
         asof = parse_date(asof_date)
         if not isfinite(float(cash)) or not isfinite(float(external_flow)):
             raise ValueError("现金与外部资金流必须为有限数。")
+        previous = self._load_state()
+        rows = self._read_real_nav_rows()
+        latest = self._latest_account_date(previous, rows)
+        if date_str(asof) < latest:
+            raise ValueError(f"对账日期早于已保存的账户或净值日期：{asof} < {latest}")
         holdings = self._read_holdings(holdings_csv)
 
         data = self._load_data(asof)
         bars = data.bars_on(asof)
         prices = {asset_id: bar.close for asset_id, bar in bars.items()}
 
-        previous = self._load_state()
         positions: dict[str, Position] = {}
         for code, quantity, cost_basis in holdings:
             asset_id = self.code_to_asset_id.get(code)
@@ -188,7 +192,7 @@ class LivePortfolio:
             asset_id: pos.quantity for asset_id, pos in positions.items()
         }
         total_value = state.total_value(prices)
-        self._save_valuation(state, asof, total_value, self._read_real_nav_rows(), external_flow=float(external_flow))
+        self._save_valuation(state, asof, total_value, rows, external_flow=float(external_flow))
         return ReconcileResult(self.portfolio_id, asof, state.cash, total_value - state.cash, total_value, self.state_path)
 
     # ---------------------------------------------------------------- plan
@@ -202,11 +206,7 @@ class LivePortfolio:
         asof = parse_date(asof_date)
         data = self._load_data(asof)
         plan_date = data.calendar[-1]
-        latest_state_date = max(
-            date_str(state.last_date) or "",
-            state.live_accounting.get("processed_through", ""),
-            state.strategy_state.get("_live_strategy_runtime", {}).get("plan_date", ""),
-        )
+        latest_state_date = self._latest_account_date(state, self._read_real_nav_rows())
         if date_str(plan_date) < latest_state_date:
             raise ValueError(f"不能使用当前账户状态生成历史下单票：{plan_date} < {latest_state_date}")
         self._apply_dividends(state, plan_date)
@@ -333,7 +333,7 @@ class LivePortfolio:
         try:
             if self.backfill_missing_valuations(plan_result.plan_date):
                 valuation = self.mark_to_market(plan_result.plan_date)
-        except (ValueError, OSError, KeyError) as exc:
+        except (ValueError, OSError, KeyError, RuntimeError) as exc:
             logger.warning("历史估值自动回补失败，保留原台账并继续日报与订单提醒：%s", exc)
         notified = False
         if notifier is not None:
@@ -380,9 +380,7 @@ class LivePortfolio:
             raise FileNotFoundError(f"{self.state_path} 不存在，请先 reconcile 导入真实持仓。")
         asof = parse_date(asof_date)
         rows = self._read_real_nav_rows()
-        frozen = any(row["date"] > date_str(asof) for row in rows) or date_str(asof) < max(
-            date_str(state.last_date) or "", state.live_accounting.get("processed_through", "")
-        )
+        frozen = date_str(asof) < self._latest_account_date(state, rows)
         rows = [row for row in rows if row["date"] <= date_str(asof)]
         current_row = next((row for row in rows if row["date"] == date_str(asof)), None)
         if frozen and current_row is None:
@@ -390,9 +388,7 @@ class LivePortfolio:
         prices: dict[str, float] = {}
         weights: dict[str, float] = {}
         asset_changes: dict[str, dict[str, float]] = {}
-        # 历史行冻结：real_nav 是真实净值台账，一旦出现更新日期的估值，旧日期
-        # 不允许被重估值改写（曾发生：数据处于研究中间状态时 --force 重跑，把
-        # 已记录的历史行改成了错误值）。需要修正历史请用 reconcile（用户真值）。
+        # 历史估值只读取已保存的净值行。
         written = not frozen
         if frozen:
             state.cash = float(current_row["cash"])
@@ -710,11 +706,10 @@ class LivePortfolio:
         return state
 
     def _apply_dividends(self, state: PortfolioState, asof: date) -> None:
-        data_config = self.config.get("data") or {}
-        directory = data_config.get("market_store_dir") or data_config.get("data_dir") or Path(__file__).resolve().parents[2] / "data"
-        path = Path(self.config.get("live", {}).get("dividends_path") or data_config.get("dividends_csv") or
-                    Path(directory) / "platform_dividends.csv")
-        if (self.config.get("live", {}).get("dividends_path") or data_config.get("dividends_csv")) and not path.exists():
+        override = ((self.config.get("live") or {}).get("dividends_path")
+                    or (self.config.get("data") or {}).get("dividends_csv"))
+        path = Path(override) if override else self.market_dir / "platform_dividends.csv"
+        if override and not path.exists():
             raise FileNotFoundError(f"Configured dividend file missing: {path}")
         apply_dividends(state, asof, path, self.code_to_asset_id,
                         self.portfolio_dir / "execution_ledger.csv")
@@ -725,6 +720,18 @@ class LivePortfolio:
         # utf-8-sig：容忍 Excel/PowerShell 手工编辑留下的 BOM
         with self.real_nav_path.open("r", encoding="utf-8-sig", newline="") as handle:
             return list(csv.DictReader(handle))
+
+    @staticmethod
+    def _latest_account_date(state: PortfolioState | None, rows: list[dict[str, str]]) -> str:
+        valuation_date = max((row["date"] for row in rows), default="")
+        if state is None:
+            return valuation_date
+        return max(
+            valuation_date,
+            date_str(state.last_date) or "",
+            state.live_accounting.get("processed_through") or "",
+            state.strategy_state.get("_live_strategy_runtime", {}).get("plan_date") or "",
+        )
 
     @staticmethod
     def _recompute_unit_chain(rows: list[dict[str, str]]) -> None:

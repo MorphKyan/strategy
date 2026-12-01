@@ -44,7 +44,6 @@ output:
   results_dir: results/backtests
 strategy:
   strategy_name: adaptive_risk_deviation_volatility_triggered
-  strategy_version_id: null
   cancel_pending_on_start: false
   params:
     rolling_window: 120

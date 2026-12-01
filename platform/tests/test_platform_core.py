@@ -9,13 +9,13 @@ import pytest
 
 from src.platform_core.data_store import MarketDataStore
 from src.platform_core.data_validation import compare_hfq_data
-from src.platform_core.engine import PlatformBacktestEngine, load_checkpoint
+from src.platform_core.engine import PlatformBacktestEngine
 from src.platform_core.execution import ExecutionConfig, ExecutionEngine, FeeProfile
 from src.platform_core.experiment import run_platform_experiment
 from src.platform_core.metrics import build_platform_metrics
 from src.platform_core.models import Asset, Bar, PendingIntent, PortfolioState, Position, TargetPortfolio
 from src.platform_core.slippage import REQUIRED_SLIPPAGE_SCENARIOS, apply_slippage_scenario
-from src.platform_core.storage import SQLiteStore
+from src.platform_core.storage import SQLiteStore, load_checkpoint
 from src.platform_core.strategy_registry import get_strategy_class
 from src.platform_core.visualization import render_platform_charts
 

@@ -9,7 +9,7 @@ from src.platform_core.models import PortfolioState
 from src.platform_core.sim import SimPortfolio
 from src.platform_core.storage import InMemoryStore
 from src.platform_core.strategies.fixed_weight import FixedWeightThresholdStrategy
-from src.platform_core.strategy import MonthlyEqualWeightStrategy
+from src.platform_core.strategies.fixed_weight import MonthlyEqualWeightStrategy
 
 
 @pytest.mark.parametrize("mode", ["backtest", "sim"])

@@ -55,4 +55,3 @@ strategy:
     - CN_ETF:518880.SH
     - CN_ETF:511260.SH
   strategy_name: risk_parity_ewma
-  strategy_version_id: null

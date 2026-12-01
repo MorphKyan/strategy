@@ -4,9 +4,8 @@ from pathlib import Path
 import yaml
 
 from src.platform_core.data_store import assets_from_config
-from src.platform_core.engine import load_strategy_config
 from src.platform_core.execution import ExecutionConfig
-from src.platform_core.strategy_registry import get_strategy_class
+from src.platform_core.strategy_registry import get_strategy_class, load_strategy_config
 from src.platform_core.sync_universe import discover_fixed_configs
 
 
@@ -45,6 +44,6 @@ def test_public_cli_default_input_configs_exist():
 
 def test_etf_universe_templates_reference_existing_platform_configs():
     root = Path(__file__).parents[2]
-    for path in (root / "etf_selection" / "config").glob("*.yaml"):
+    for path in (root / "etf_selection" / "configs").glob("*.yaml"):
         config = yaml.safe_load(path.read_text(encoding="utf-8"))
         assert (root / config["paths"]["platform_base_config"]).is_file(), path.name

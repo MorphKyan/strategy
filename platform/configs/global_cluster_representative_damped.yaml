@@ -107,4 +107,3 @@ strategy:
     - CN_ETF:511130.SH
     - CN_ETF:513500.SH
   strategy_name: cluster_representative_damped_risk_parity
-  strategy_version_id: null

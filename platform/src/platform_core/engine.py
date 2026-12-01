@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -12,19 +11,18 @@ import pandas as pd
 from src.platform_core.corporate_actions import (
     apply_due_dividends, apply_due_splits, load_corporate_actions, resolve_split_effective_dates,
 )
-from src.platform_core.data import LocalCsvBarData
-from src.platform_core.data_store import MarketDataStore, assets_from_config
+from src.platform_core.data import LocalCsvBarData, load_backtest_market
+from src.platform_core.data_store import assets_from_config
 from src.platform_core.execution import ExecutionConfig, ExecutionEngine
 from src.platform_core.metrics import compute_period_metrics
-from src.platform_core.models import Order, PortfolioState, Position, Trade, date_str
-from src.platform_core.runtime_config import apply_runtime_dates
+from src.platform_core.models import Order, PortfolioState, Position, date_str
+from src.platform_core.runtime_config import PLATFORM_ROOT, apply_runtime_dates, market_data_dir
 from src.platform_core.slippage import SLIPPAGE_SCENARIOS, apply_slippage_scenario
 from src.platform_core.storage import InMemoryStore, SQLiteStore, write_csv_rows, write_json
-from src.platform_core.strategy import Strategy, StrategyContext
-from src.platform_core.strategy_registry import get_strategy_class
-
-PLATFORM_ROOT = Path(__file__).resolve().parents[2]
-
+from src.platform_core.strategy import StrategyContext
+from src.platform_core.strategy_registry import load_strategy_config
+from src.platform_core.strategy_runtime import initialize_strategy, process_strategy_day
+from src.platform_core.sync_universe import is_fixed_config_path
 
 @dataclass
 class PlatformBacktestResult:
@@ -33,93 +31,22 @@ class PlatformBacktestResult:
     metrics: dict[str, Any]
 
 
-def load_strategy_config(payload: Any) -> dict[str, Any]:
-    if not isinstance(payload, dict):
-        raise ValueError("Platform config requires a single `strategy` mapping.")
-    if "strategy_name" not in payload:
-        raise ValueError("Platform `strategy.strategy_name` is required.")
-    if "start_date" in payload or "end_date" in payload:
-        raise ValueError("Platform strategy configs must not include dates.")
-    params = payload.get("params", {})
-    if not isinstance(params, dict):
-        raise ValueError("Platform strategy.params must be a mapping.")
-    universe = params.get("universe", [])
-    if not isinstance(universe, (list, tuple)) or any(not isinstance(asset_id, str) or not asset_id for asset_id in universe):
-        raise ValueError("Platform strategy universe must be a list of asset IDs.")
-    if len(universe) != len(set(universe)):
-        raise ValueError("Platform strategy universe contains duplicate asset IDs.")
-    return dict(payload)
-
-
-def initialize_strategy(
-    config: dict[str, Any], context: StrategyContext, store: InMemoryStore | SQLiteStore,
-) -> tuple[Strategy, int, dict[str, Any]]:
-    if config.get("cancel_pending_on_start", False):
-        context.state.pending_intents.clear()
-    strategy_cls = get_strategy_class(config["strategy_name"])
-    version_id = store.ensure_builtin_version(strategy_cls, context.params)
-    identity = {
-        "strategy_name": config["strategy_name"],
-        "params": context.params,
-        "source_hash": store.get_strategy_version(version_id)["source_hash"],
-    }
-    strategy = strategy_cls()
-    strategy.initialize(context)
-    return strategy, version_id, identity
-
-
-def process_strategy_day(
-    strategy: Strategy, context: StrategyContext, execution: ExecutionEngine,
-    identity: dict[str, Any], skipped_orders: list[Order] | None = None,
-) -> tuple[list[Order], list[Trade]]:
-    """Execute earlier signals first. Today's closing signal becomes a pending target."""
-    state = context.state
-    state.decrement_cooldowns()
-    pending = state.pending_target(context.date)
-    orders, trades = [], []
-    if pending is not None:
-        orders, trades = execution.apply_target(
-            current_date=context.date, state=state, assets=context.assets, bars=context.bars,
-            target=pending, cooldown_days=int(context.runtime.get("cooldown_days", 0)),
-            skipped_orders=skipped_orders,
-        )
-    target = strategy.generate_targets(context)
-    if target is not None:
-        unknown = set(target.weights) - context.assets.keys()
-        if unknown:
-            raise ValueError(f"Target portfolio contains unknown assets: {sorted(unknown)}")
-        state.replace_pending(target, context.date)
-    state.strategy_state["_strategy_runtime"] = {"identity": identity, "runtime": context.runtime}
-    return orders, trades
-
-
 class PlatformBacktestEngine:
     def __init__(self, config: dict[str, Any], store: InMemoryStore | SQLiteStore,
-                 output_dir: str | Path | None = None, config_path: str | Path | None = None):
+                 output_dir: str | Path | None = None, config_path: str | Path | None = None, *,
+                 market: LocalCsvBarData | None = None):
         self.config = config
         self.store = store
-        self.assets = {asset.asset_id: asset for asset in assets_from_config(config.get("assets", []))}
-        if not self.assets:
-            raise ValueError("At least one asset is required.")
-        self.non_tradable_indices = [asset.asset_id for asset in self.assets.values() if asset.asset_type == "index"]
         self.strategy_config = load_strategy_config(config.get("strategy"))
         backtest_config = config.get("backtest") or {}
-        data_config = config.get("data", {})
-        data_fetch = bool(data_config.get("fetch", False))
-        market_dir = data_config.get("market_store_dir") or data_config.get("data_dir", "data")
-        self.data_quality_notes: list[str] = []
-        if data_config.get("market_store_dir") or data_fetch:
-            market_store = MarketDataStore(market_dir)
-            market_report = market_store.sync_assets(
-                list(self.assets.values()),
-                start=backtest_config.get("start_date"),
-                end=backtest_config.get("end_date"),
-                fetch=data_fetch,
-            )
-            self.data_quality_notes.extend(market_report.notes)
-        self.data = LocalCsvBarData(
-            data_dir=market_dir,
-            assets=self.assets.values(),
+        if market is None:
+            market = load_backtest_market(config)
+        elif (list(market.assets.values()) != assets_from_config(config.get("assets", []))
+              or market.data_dir.resolve() != market_data_dir(config).resolve()):
+            raise ValueError("The market snapshot does not match the configured assets and quotes directory.")
+        self.assets = market.assets
+        self.non_tradable_indices = [asset.asset_id for asset in self.assets.values() if asset.asset_type == "index"]
+        self.data = market.with_window(
             start_date=backtest_config.get("start_date"),
             end_date=backtest_config.get("end_date"),
         )
@@ -139,7 +66,7 @@ class PlatformBacktestEngine:
                 configured_output = temporary_root
         self.output_dir = configured_output / self.run_id
         self.checkpoint_dir = self.output_dir / "checkpoints"
-        
+
         self.code_to_asset_id = {asset.code: asset_id for asset_id, asset in self.assets.items()}
         self.dividends = load_corporate_actions(self.config, "dividends")
         self.splits = load_corporate_actions(self.config, "splits")
@@ -242,20 +169,19 @@ class PlatformBacktestEngine:
         return PortfolioState(cash=float(portfolio.get("initial_cash", 0.0)), positions=positions)
 
     def _artifact_provenance(self, config_path: str | Path | None) -> dict[str, Any]:
-        common_dates = set.intersection(*(set(days) for days in self.data.real_bar_dates.values()))
-        common_start = min(common_dates) if common_dates else None
-        common_end = max(common_dates) if common_dates else None
+        common_dates = self.data.full_common_dates
+        common_start = common_dates[0] if common_dates else None
+        common_end = common_dates[-1] if common_dates else None
         fixed_config = False
         source = Path(config_path).resolve() if config_path is not None else None
-        if source is not None and source.suffix in {".yaml", ".yml"} and source.is_relative_to(PLATFORM_ROOT / "configs"):
-            if not source.is_relative_to(PLATFORM_ROOT / "configs/generated"):
-                original = yaml.safe_load(source.read_text(encoding="utf-8"))
-                if not any((original.get("backtest") or {}).get(key) for key in ("start_date", "end_date")):
-                    runtime = self.config.get("backtest") or {}
-                    expected = apply_runtime_dates(original, runtime.get("start_date"), runtime.get("end_date"))
-                    if self.slippage_scenario in SLIPPAGE_SCENARIOS:
-                        expected = apply_slippage_scenario(expected, self.slippage_scenario)
-                    fixed_config = expected == self.config
+        if source is not None and is_fixed_config_path(source, PLATFORM_ROOT / "configs"):
+            original = yaml.safe_load(source.read_text(encoding="utf-8"))
+            if not any((original.get("backtest") or {}).get(key) for key in ("start_date", "end_date")):
+                runtime = self.config.get("backtest") or {}
+                expected = apply_runtime_dates(original, runtime.get("start_date"), runtime.get("end_date"))
+                if self.slippage_scenario in SLIPPAGE_SCENARIOS:
+                    expected = apply_slippage_scenario(expected, self.slippage_scenario)
+                fixed_config = expected == self.config
         full_history = self.data.calendar[0] == common_start and self.data.calendar[-1] == common_end
         return {
             "classification": "fixed_full_history" if fixed_config and full_history else "temporary",
@@ -286,7 +212,7 @@ class PlatformBacktestEngine:
                 "slippage": self.config.get("execution", {}).get("slippage", {}),
             },
             "metrics": metrics,
-            "data_quality_notes": self.data.quality.notes + self.data_quality_notes,
+            "data_quality_notes": self.data.quality.notes,
         }
         write_json(self.output_dir / "manifest.json", payload)
 
@@ -310,15 +236,10 @@ class PlatformBacktestEngine:
             f"- 成交估值价使用配置字段 `{self.execution.config.price_field}`，再按场景计入滑点与交易费。",
             "- 未成交的再平衡意图会在后续交易日继续重试。",
         ]
-        quality_notes = self.data.quality.notes + self.data_quality_notes
+        quality_notes = self.data.quality.notes
         if self.non_tradable_indices:
             lines.append(f"- 本结果为含发布指数的研究模拟：{', '.join(self.non_tradable_indices)}；指数不可直接交易，模拟成交不代表可执行容量。")
         if quality_notes:
             lines.extend(["", "## 数据质量"])
             lines.extend(f"- {note}" for note in quality_notes)
         (self.output_dir / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-
-def load_checkpoint(path: str | Path) -> PortfolioState:
-    with Path(path).open("r", encoding="utf-8") as handle:
-        return PortfolioState.from_dict(json.load(handle))

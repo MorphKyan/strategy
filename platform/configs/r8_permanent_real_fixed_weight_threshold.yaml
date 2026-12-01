@@ -55,7 +55,6 @@ output:
   results_dir: results/backtests
 strategy:
   strategy_name: fixed_weight_threshold
-  strategy_version_id: null
   cancel_pending_on_start: false
   params:
     abs_band: 0.05

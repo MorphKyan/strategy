@@ -18,7 +18,7 @@ from src.platform_core.attribution import (
 from src.platform_core.sim import SimPortfolio
 from src.platform_core.models import PortfolioState, TargetPortfolio
 from src.platform_core.storage import InMemoryStore
-from src.platform_core.strategy import RiskParityStrategy
+from src.platform_core.strategies.risk_parity import RiskParityStrategy
 
 
 # ---------------------------------------------------------------- SimPortfolio.load

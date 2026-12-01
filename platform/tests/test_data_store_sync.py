@@ -52,6 +52,24 @@ def test_missing_current_price_does_not_make_stale_quotes_fresh(tmp_path, monkey
     assert not (tmp_path / "data_manifest.json").exists()
 
 
+def test_sync_does_not_publish_assets_when_the_batch_is_misaligned(tmp_path, monkeypatch):
+    monkeypatch.setattr("src.platform_core.data_store.validate_market_dates", validate_market_dates)
+    today = date.today()
+    yesterday = (today - timedelta(days=1)).isoformat()
+    before = f"trade_date,close\n{yesterday},4.8\n"
+    other = Asset("B", "B", "B")
+    for code in [ASSET.code, other.code]:
+        (tmp_path / f"{code}.csv").write_text(before, encoding="utf-8")
+    source = _FakeSource([_bars([(today.isoformat(), 4.9)]), _bars([(yesterday, 5.1)])])
+
+    with pytest.raises(RuntimeError, match="not aligned"):
+        MarketDataStore(tmp_path, source=source).sync_assets([ASSET, other], None, None, fetch=True)
+
+    assert source.calls == 2
+    assert all((tmp_path / f"{code}.csv").read_text(encoding="utf-8") == before for code in [ASSET.code, other.code])
+    assert not (tmp_path / "data_manifest.json").exists()
+
+
 def test_resync_with_identical_data_leaves_file_untouched(tmp_path: Path):
     source = _FakeSource([_bars([("2026-07-10", 4.829), ("2026-07-13", 4.744)])])
     store = MarketDataStore(tmp_path, source=source)

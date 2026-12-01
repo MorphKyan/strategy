@@ -83,3 +83,24 @@ class FixedWeightThresholdStrategy(Strategy):
             return {asset_id: weight / total for asset_id, weight in weights.items()}
         equal = 1.0 / len(universe)
         return {asset_id: equal for asset_id in universe}
+
+
+class MonthlyEqualWeightStrategy(Strategy):
+    name = "monthly_equal_weight"
+    version = "0.1.0"
+
+    def initialize(self, context: StrategyContext) -> None:
+        context.set_cooldown(int(context.params.get("cooldown_days", 0)))
+        context.runtime["rebalance_frequency"] = "monthly"
+
+    def generate_theoretical_targets(self, context: StrategyContext) -> TargetPortfolio | None:
+        universe = context.rebalance_asset_ids()
+        weight = 1.0 / len(universe) if universe else 0.0
+        return TargetPortfolio({asset_id: weight for asset_id in universe})
+
+    def should_check_rebalance(self, context: StrategyContext) -> bool:
+        if not context.params.get("rebalance_on_start", True) and context.state.last_date is None:
+            return False
+        if context.state.last_date is not None and not context.data.is_month_end(context.date):
+            return False
+        return True

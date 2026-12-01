@@ -94,4 +94,3 @@ strategy:
     - CN_ETF:159981.SZ
     volatility_target: 0.08
   strategy_name: risk_parity_cvar_dynamic_budget
-  strategy_version_id: null

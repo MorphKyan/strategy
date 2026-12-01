@@ -239,12 +239,13 @@ class MarketDataStore:
         self.store_dir = Path(store_dir)
         self.store_dir.mkdir(parents=True, exist_ok=True)
         self.source = source
-        self.quality = DataQualityReport()
 
     def sync_assets(self, assets: list[Asset], start: str | None, end: str | None, fetch: bool = False) -> DataQualityReport:
         if fetch and self.source is None:
             self.source = FinshareDataSource(Path.cwd())
+        report = DataQualityReport()
         latest = {}
+        pending_writes = []
         for asset in assets:
             path = self.store_dir / f"{asset.code}.csv"
             is_synthetic = asset.code.endswith("_3X")
@@ -258,42 +259,42 @@ class MarketDataStore:
                         f"Market data provider returned no valid rows for {asset.asset_id} "
                         f"between {fetch_start} and {fetch_end}; existing file was preserved."
                     )
-                merged = merge_observations(path, normalized)
-                preserved = len(merged) - len(normalized)
+                frame = merge_observations(path, normalized)
+                preserved = len(frame) - len(normalized)
                 if preserved:
-                    self.quality.notes.append(
+                    report.notes.append(
                         f"{asset.asset_id}: kept {preserved} local rows absent from fetched history (short-window source guard)"
                     )
-                if not write_csv_stable(path, merged, key_column="trade_date"):
-                    self.quality.notes.append(f"{asset.asset_id}: data unchanged; file untouched")
-                self.quality.notes.extend(f"{asset.asset_id}: {note}" for note in notes)
-            elif fetch and is_synthetic:
+                pending_writes.append((asset.asset_id, path, frame))
+                report.notes.extend(f"{asset.asset_id}: {note}" for note in notes)
+            else:
                 if not path.exists():
-                    raise FileNotFoundError(
-                        f"Synthetic market data missing for {asset.asset_id}: {path}. "
-                        "Regenerate it with the canonical synthetic-data generator."
-                    )
-                self.quality.notes.append(f"{asset.asset_id}: synthetic asset preserved; provider fetch skipped")
-            elif not path.exists():
-                raise FileNotFoundError(f"Standard market data missing for {asset.asset_id}: {path}. Run sync with --fetch or import CSV first.")
-            frame = pd.read_csv(path)
+                    hint = ("Regenerate the synthetic snapshot." if is_synthetic
+                            else "Run sync with --fetch or import CSV first.")
+                    raise FileNotFoundError(f"Market data missing for {asset.asset_id}: {path}. {hint}")
+                frame = pd.read_csv(path)
+                if fetch:
+                    report.notes.append(f"{asset.asset_id}: synthetic asset preserved; provider fetch skipped")
             missing = [column for column in MARKET_COLUMNS if column not in frame.columns]
             if missing:
-                self.quality.notes.append(f"{asset.asset_id}: missing market columns {missing}")
+                report.notes.append(f"{asset.asset_id}: missing market columns {missing}")
             close_col = _first_column(frame, CLOSE_COLUMNS)
             if "trade_date" not in frame or close_col is None:
                 raise ValueError(f"{asset.asset_id}: market data requires trade_date and a close column")
             dates = pd.to_datetime(frame["trade_date"], errors="coerce").dt.normalize()
-            if dates.dropna().duplicated().any():
-                raise ValueError(f"{asset.asset_id}: duplicate trade_date rows")
+            if dates.isna().any() or dates.duplicated().any():
+                raise ValueError(f"{asset.asset_id}: missing or duplicate trade_date rows")
             close = pd.to_numeric(frame[close_col], errors="coerce")
             if (close <= 0).any() or not close.dropna().map(isfinite).all():
                 raise ValueError(f"{asset.asset_id}: close values must be finite and positive")
             valid_dates = dates.loc[close.notna()].dropna()
             latest[asset.asset_id] = valid_dates.max().date() if not valid_dates.empty else None
         validate_market_dates(latest, date.today())
-        write_json(self.store_dir / "data_manifest.json", self.quality.to_dict())
-        return self.quality
+        for asset_id, path, frame in pending_writes:
+            if not write_csv_stable(path, frame, key_column="trade_date"):
+                report.notes.append(f"{asset_id}: data unchanged; file untouched")
+        write_json(self.store_dir / "data_manifest.json", report.to_dict())
+        return report
 
     @staticmethod
     def _finshare_code(asset: Asset) -> str:

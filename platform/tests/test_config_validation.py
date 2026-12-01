@@ -2,9 +2,11 @@ import pytest
 import pandas as pd
 
 from src.platform_core.data_store import assets_from_config
-from src.platform_core.engine import PlatformBacktestEngine, load_strategy_config
+from src.platform_core.engine import PlatformBacktestEngine
 from src.platform_core.execution import ExecutionConfig, FeeProfile
+from src.platform_core.runtime_config import market_data_dir
 from src.platform_core.storage import InMemoryStore
+from src.platform_core.strategy_registry import load_strategy_config
 
 
 @pytest.mark.parametrize("field,value", [("asset_id", "A"), ("code", "AAA")])
@@ -34,6 +36,11 @@ def test_invalid_execution_settings_fail_before_they_change_cash_or_fill_prices(
 def test_flat_slippage_setting_cannot_silently_change_execution_costs():
     with pytest.raises(ValueError, match=r"execution\.slippage"):
         ExecutionConfig.from_config({"slippage_bps": 0})
+
+
+def test_retired_market_store_key_cannot_silently_select_default_quotes(tmp_path):
+    with pytest.raises(ValueError, match=r"data\.data_dir"):
+        market_data_dir({"data": {"market_store_dir": str(tmp_path)}})
 
 
 @pytest.mark.parametrize("params", [None, ["A"], {"universe": ["A", "A"]}, {"universe": "A"}])

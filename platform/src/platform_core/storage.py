@@ -11,6 +11,8 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
 
+from src.platform_core.models import PortfolioState
+
 
 def write_json(path: str | Path, payload: dict[str, Any]) -> None:
     """先完整写入临时文件，再替换快照；序列化失败时保留原文件。"""
@@ -26,6 +28,11 @@ def write_json(path: str | Path, payload: dict[str, Any]) -> None:
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
+
+
+def load_checkpoint(path: str | Path) -> PortfolioState:
+    with Path(path).open("r", encoding="utf-8") as handle:
+        return PortfolioState.from_dict(json.load(handle))
 
 
 def write_csv_rows(path: Path, rows: list[dict[str, Any]]) -> None:

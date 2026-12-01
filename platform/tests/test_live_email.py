@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import copy
 import json
-from datetime import date
 from email import policy
 from email.parser import Parser
 from types import SimpleNamespace
@@ -16,13 +15,7 @@ from src.platform_core.models import PortfolioState, Position, parse_date
 
 
 @pytest.fixture
-def account(tmp_path, monkeypatch):
-    class Today(date):
-        @classmethod
-        def today(cls):
-            return cls(2024, 2, 2)
-
-    monkeypatch.setattr(live_email, "date", Today)
+def account(tmp_path):
     market = tmp_path / "market"
     market.mkdir()
     days = pd.to_datetime(["2024-01-29", "2024-01-30", "2024-01-31", "2024-02-01", "2024-02-02"])

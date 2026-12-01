@@ -791,6 +791,21 @@ def test_historical_valuation_uses_frozen_cash_and_excludes_future_deposits(tmp_
     assert portfolio.real_nav_path.read_bytes() == nav_before
 
 
+def test_historical_reconcile_preserves_newer_account_and_valuation(tmp_path: Path):
+    portfolio = _make_portfolio(tmp_path)
+    holdings = _write_holdings(tmp_path / "holdings.csv", ["AAA,300,10"])
+    portfolio.reconcile(holdings, cash=7000, asof_date="2024-01-29")
+    portfolio.mark_to_market("2024-01-31")
+    state_before = portfolio.state_path.read_bytes()
+    nav_before = portfolio.real_nav_path.read_bytes()
+
+    with pytest.raises(ValueError, match="对账日期早于"):
+        portfolio.reconcile(holdings, cash=8000, asof_date="2024-01-30")
+
+    assert portfolio.state_path.read_bytes() == state_before
+    assert portfolio.real_nav_path.read_bytes() == nav_before
+
+
 def test_mark_to_market_appends_daily_real_nav(tmp_path: Path):
     portfolio = _make_portfolio(tmp_path)
     holdings = _write_holdings(tmp_path / "holdings.csv", ["AAA,300,"])
@@ -1034,7 +1049,7 @@ def test_send_notification_unknown_channel_type(monkeypatch):
 
 
 def test_live_does_not_reuse_runtime_without_matching_source_proof(tmp_path, monkeypatch):
-    from src.platform_core.strategy import MonthlyEqualWeightStrategy
+    from src.platform_core.strategies.fixed_weight import MonthlyEqualWeightStrategy
 
     portfolio = _make_portfolio(tmp_path)
     holdings = _write_holdings(tmp_path / "holdings.csv", ["AAA,300,"])

@@ -31,3 +31,18 @@ def test_validation_matches_windows_runs_both_sensitivities_and_stops_on_failure
         assert command[command.index("--slippage-scenario") + 1] == "standard"
         if "run_sensitivity.py" in command[1]:
             assert command[command.index("--calendar-month-step") + 1] == "1"
+
+
+def test_validation_runs_baseline_sensitivity_once_per_sample_window(tmp_path, monkeypatch):
+    paths = []
+    for index, start in enumerate(["2020-01-02", "2020-01-02", "2021-01-04"]):
+        path = tmp_path / f"candidate_{index}.yaml"
+        path.write_text(yaml.safe_dump({"backtest": {"start_date": start, "end_date": "2025-06-30"}}))
+        paths.append(path)
+    monkeypatch.setattr("src.selection.subprocess.run",
+                        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="", stderr=""))
+
+    runs = run_platform_validation(paths, "platform/scripts/run_platform_experiment.py", tmp_path, tmp_path / "base.yaml")
+
+    assert [run["config"] for run in runs if run["phase"] == "baseline_sensitivity"] == [str(paths[0]), str(paths[2])]
+    assert [run["config"] for run in runs if run["phase"] == "candidate_sensitivity"] == [str(path) for path in paths]

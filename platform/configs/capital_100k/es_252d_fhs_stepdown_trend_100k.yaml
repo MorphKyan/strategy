@@ -83,7 +83,6 @@ output:
 
 strategy:
   strategy_name: risk_parity_expected_shortfall_fixed_budget
-  strategy_version_id: null
   cancel_pending_on_start: false
   params:
     # --- 调仓与样本窗口参数 ---

@@ -15,32 +15,12 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 os.chdir(ROOT)
 
-from src.platform_core.data import LocalCsvBarData
-from src.platform_core.data_store import assets_from_config
+from src.platform_core.data import load_backtest_market
 from src.platform_core.experiment import run_backtest, strategy_name
 from src.platform_core.runtime_config import apply_runtime_dates
 from src.platform_core.slippage import REQUIRED_SLIPPAGE_SCENARIOS, apply_slippage_scenario, resolve_slippage_scenarios
 from src.platform_core.storage import InMemoryStore, SQLiteStore
 from src.platform_core.visualization import render_sensitivity_charts
-
-
-def calendar_for_config(config: dict) -> list[str]:
-    data_config = config.get("data", {})
-    backtest = config.get("backtest") or {}
-    market_dir = data_config.get("market_store_dir") or data_config.get("data_dir", "data")
-    data = LocalCsvBarData(
-        data_dir=market_dir,
-        assets=assets_from_config(config.get("assets", [])),
-        start_date=backtest.get("start_date"),
-        end_date=backtest.get("end_date"),
-    )
-    if not data.calendar:
-        return []
-    universe = list(data.assets)
-    aligned = data.get_price_frame(universe, data.calendar[-1])
-    if aligned is None or aligned.empty:
-        return []
-    return [pd.Timestamp(item).date().isoformat() for item in aligned.index]
 
 
 def main() -> int:
@@ -86,7 +66,10 @@ def main() -> int:
     base_config = apply_runtime_dates(yaml.safe_load(config_path.read_text(encoding="utf-8")),
                                       start_date=args.start_date, end_date=args.end_date)
     name = strategy_name(base_config)
-    calendar = calendar_for_config(base_config)
+    market = load_backtest_market(base_config)
+    backtest = base_config.get("backtest") or {}
+    window = market.with_window(backtest.get("start_date"), backtest.get("end_date"))
+    calendar = [day.isoformat() for day in window.common_dates()]
     if not calendar:
         parser.error("所选窗口内没有可用的共同交易日。")
     if args.step is not None:
@@ -103,7 +86,7 @@ def main() -> int:
     report_dir.mkdir(parents=True, exist_ok=False)
     raw_dir.mkdir(parents=True, exist_ok=False)
     rows = []
-    enable_db = (base_config.get("backtest") or {}).get("enable_database", False)
+    enable_db = backtest.get("enable_database", False)
     store = SQLiteStore(db_path) if enable_db else InMemoryStore()
     try:
         scenario_names = resolve_slippage_scenarios(args.slippage_scenario)
@@ -113,7 +96,8 @@ def main() -> int:
                 runtime_config = apply_runtime_dates(scenario_config, start_date=start_date)
                 platform = runtime_config["platform"]
                 platform["run_name"] += f"_start_{start_date.replace('-', '')}"
-                run = run_backtest(runtime_config, "sensitivity", store, raw_dir / scenario / start_date, render_charts=args.charts)
+                run = run_backtest(runtime_config, "sensitivity", store, raw_dir / scenario / start_date,
+                                   render_charts=args.charts, market=market)
                 row = {"slippage_scenario": scenario, "start_date": start_date, "run_id": run.run_id, "raw_path": str(run.output_dir)}
                 for key in [
                     "total_return",

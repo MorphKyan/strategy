@@ -8,7 +8,7 @@ from src.platform_core.attribution import load_shadow_nav
 from src.platform_core.models import PendingIntent, PortfolioState
 from src.platform_core.sim import SimPortfolio
 from src.platform_core.storage import InMemoryStore, SQLiteStore
-from src.platform_core.strategy import MonthlyEqualWeightStrategy
+from src.platform_core.strategies.fixed_weight import MonthlyEqualWeightStrategy
 from src.platform_dashboard.artifacts import read_portfolio_nav, read_sim_run_table
 
 

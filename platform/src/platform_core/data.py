@@ -1,15 +1,17 @@
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
+from copy import copy
 from datetime import date, timedelta
 from math import isfinite
 from pathlib import Path
-from typing import Iterable
+from typing import Any, Iterable
 
 import pandas as pd
 
-from src.platform_core.data_store import CLOSE_COLUMNS, DataQualityReport, validate_market_dates
+from src.platform_core.data_store import CLOSE_COLUMNS, DataQualityReport, MarketDataStore, assets_from_config, validate_market_dates
 from src.platform_core.models import Asset, Bar, parse_date
+from src.platform_core.runtime_config import market_data_dir
 
 
 PRICE_COLUMNS = {
@@ -33,19 +35,40 @@ class LocalCsvBarData:
     def __init__(self, data_dir: str | Path, assets: Iterable[Asset], start_date: str | None = None, end_date: str | None = None):
         self.data_dir = Path(data_dir)
         self.assets = {asset.asset_id: asset for asset in assets}
-        self.start_date = parse_date(start_date) if start_date else None
-        self.end_date = parse_date(end_date) if end_date else None
         self.quality = DataQualityReport()
         self.real_bar_dates: dict[str, list[date]] = {}
-        self.frames = self._load_frames()
-        self._aligned_adj_close = pd.DataFrame({
-            asset_id: frame["adj_close"] for asset_id, frame in self.frames.items()
-        })
-        self.calendar = sorted(self._aligned_adj_close.index)
-        self._aligned_acc_nav = pd.DataFrame({
-            asset_id: (frame["acc_nav"] if "acc_nav" in frame.columns else frame["adj_close"])
-            for asset_id, frame in self.frames.items()
-        })
+        self._full_frames = self._load_frames()
+        full_dates = [set(dates) for dates in self.real_bar_dates.values()]
+        self.full_common_dates = tuple(sorted(set.intersection(*full_dates))) if full_dates else ()
+        self._full_adj_close = pd.DataFrame({
+            asset_id: frame["adj_close"] for asset_id, frame in self._full_frames.items()
+        }).sort_index()
+        self._full_acc_nav = pd.DataFrame({
+            asset_id: frame.get("acc_nav", frame["adj_close"]) for asset_id, frame in self._full_frames.items()
+        }).sort_index()
+        self._set_window(start_date, end_date)
+
+    def with_window(self, start_date: str | None = None, end_date: str | None = None) -> LocalCsvBarData:
+        """Reuse validated quotes with a separate calendar for each run."""
+        window = copy(self)
+        window._set_window(start_date, end_date)
+        return window
+
+    def _set_window(self, start_date: str | None, end_date: str | None) -> None:
+        self.start_date = parse_date(start_date) if start_date else None
+        self.end_date = parse_date(end_date) if end_date else None
+        self.frames = {
+            asset_id: frame.loc[self.start_date:self.end_date].copy()
+            for asset_id, frame in self._full_frames.items()
+        }
+        self._aligned_adj_close = self._full_adj_close.loc[self.start_date:self.end_date]
+        self._aligned_acc_nav = self._full_acc_nav.loc[self.start_date:self.end_date]
+        self.calendar = self._aligned_adj_close.index.to_list()
+
+    def common_dates(self) -> tuple[date, ...]:
+        low = bisect_left(self.full_common_dates, self.start_date) if self.start_date else 0
+        high = bisect_right(self.full_common_dates, self.end_date) if self.end_date else len(self.full_common_dates)
+        return self.full_common_dates[low:high]
 
     def get_price_frame(self, universe: list[str], end_date: date, use_nav: bool = False) -> pd.DataFrame | None:
         if not universe:
@@ -145,10 +168,6 @@ class LocalCsvBarData:
                 normalized["is_suspended"] = False
             else:
                 normalized["is_suspended"] = normalized["volume"].fillna(0.0) <= 0
-            if self.start_date:
-                normalized = normalized[normalized["date"] >= self.start_date]
-            if self.end_date:
-                normalized = normalized[normalized["date"] <= self.end_date]
             frames[asset.asset_id] = normalized.set_index("date", drop=False)
         validate_market_dates({asset_id: dates[-1] if dates else None
                                for asset_id, dates in self.real_bar_dates.items()}, date.today())
@@ -220,3 +239,19 @@ class LocalCsvBarData:
         if idx == len(self.calendar) - 1:
             return True
         return self.calendar[idx + 1].month != current_date.month
+
+
+def load_backtest_market(config: dict[str, Any]) -> LocalCsvBarData:
+    assets = assets_from_config(config.get("assets", []))
+    if not assets:
+        raise ValueError("At least one asset is required.")
+    directory = market_data_dir(config)
+    sync_report = None
+    if (config.get("data") or {}).get("fetch", False):
+        # The research end date does not cap the freshness check.
+        start = (config.get("backtest") or {}).get("start_date")
+        sync_report = MarketDataStore(directory).sync_assets(assets, start=start, end=None, fetch=True)
+    market = LocalCsvBarData(directory, assets)
+    if sync_report is not None:
+        market.quality.notes.extend(sync_report.notes)
+    return market
