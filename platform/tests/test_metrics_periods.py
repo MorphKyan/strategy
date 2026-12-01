@@ -4,6 +4,19 @@ import pytest
 from src.platform_core.metrics import build_platform_metrics
 
 
+def test_missing_nav_preserves_counts_from_order_artifacts(tmp_path):
+    pd.DataFrame({"date": ["2024-01-02"] * 2, "status": ["FILLED", "REJECTED"],
+                  "reason": ["", "suspended"]}).to_csv(tmp_path / "orders.csv", index=False)
+    pd.DataFrame({"date": ["2024-01-02"], "reason": ["below_lot_or_cash"]}).to_csv(
+        tmp_path / "skipped_orders.csv", index=False)
+    metrics = build_platform_metrics(tmp_path)
+    assert metrics["observations"] == 0
+    assert metrics["order_count"] == 2
+    assert metrics["filled_order_count"] == metrics["rejected_order_count"] == 1
+    assert metrics["rejection_reason_counts"] == {"suspended": 1}
+    assert metrics["skipped_below_lot_or_cash_count"] == 1
+
+
 def test_annualization_uses_return_intervals_instead_of_nav_row_count(tmp_path):
     pd.DataFrame({"date": pd.bdate_range("2024-01-01", periods=253),
                   "net_value": [1.001**i for i in range(253)]}).to_csv(tmp_path / "nav.csv", index=False)

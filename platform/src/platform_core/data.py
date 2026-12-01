@@ -38,23 +38,22 @@ class LocalCsvBarData:
         self.quality = DataQualityReport()
         self.real_bar_dates: dict[str, list[date]] = {}
         self.frames = self._load_frames()
-        self.calendar = self._build_calendar()
         self._aligned_adj_close = pd.DataFrame({
             asset_id: frame["adj_close"] for asset_id, frame in self.frames.items()
         })
+        self.calendar = sorted(self._aligned_adj_close.index)
         self._aligned_acc_nav = pd.DataFrame({
             asset_id: (frame["acc_nav"] if "acc_nav" in frame.columns else frame["adj_close"])
             for asset_id, frame in self.frames.items()
         })
 
     def get_price_frame(self, universe: list[str], end_date: date, use_nav: bool = False) -> pd.DataFrame | None:
+        if not universe:
+            return pd.DataFrame()
         if not all(asset_id in self.frames for asset_id in universe):
             return None
         df = self._aligned_acc_nav if use_nav else self._aligned_adj_close
-        valid_cols = [c for c in universe if c in df.columns]
-        if not valid_cols:
-            return pd.DataFrame()
-        return df.loc[df.index <= end_date, valid_cols].dropna()
+        return df.loc[df.index <= end_date, universe].dropna()
 
     def extend_calendar(self) -> None:
         """用已知后续交易日或下一工作日补齐边界，避免每日运行都被判成月末。"""
@@ -167,12 +166,6 @@ class LocalCsvBarData:
             raise ValueError(f"Missing or duplicate HFQ factor dates: {path}")
         factor_by_date = factor_frame.set_index("trade_date")["hfq_factor"].sort_index().ffill()
         return factor_by_date.reindex(trade_dates, method="ffill").reset_index(drop=True).fillna(1.0)
-
-    def _build_calendar(self) -> list[date]:
-        dates = set()
-        for frame in self.frames.values():
-            dates.update(frame.index.tolist())
-        return sorted(dates)
 
     def bars_on(self, current_date: date) -> dict[str, Bar]:
         bars: dict[str, Bar] = {}

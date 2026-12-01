@@ -36,17 +36,6 @@ from src.platform_core.data_store import write_csv_stable  # noqa: E402
 from scripts.sync_index_benchmark_data import fetch_chinabond_index, merge_chinabond_history  # noqa: E402
 
 
-def resolve_path(path_str: str, root_dir: Path, orig_cwd: Path) -> Path:
-    p = Path(path_str)
-    if p.is_absolute():
-        return p
-    if (orig_cwd / p).exists():
-        return orig_cwd / p
-    if (root_dir / p).exists():
-        return root_dir / p
-    return root_dir / p
-
-
 def main() -> int:
     orig_cwd = Path(os.environ.get("INIT_CWD", ORIG_CWD))
     parser = argparse.ArgumentParser(description="按需抓取中债 30 年期国债财富指数数据并落盘。")
@@ -56,7 +45,9 @@ def main() -> int:
 
     args = parser.parse_args()
 
-    data_dir = resolve_path(args.data_dir, ROOT, orig_cwd)
+    data_dir = orig_cwd / args.data_dir
+    if not data_dir.exists():
+        data_dir = ROOT / args.data_dir
     output_file = data_dir / args.output_filename
     output_file.parent.mkdir(parents=True, exist_ok=True)
 

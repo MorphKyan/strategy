@@ -65,9 +65,7 @@ def parse_args() -> argparse.Namespace:
 
 
 def load_yaml(path_value: str) -> tuple[Path, dict]:
-    path = Path(path_value)
-    if not path.is_absolute():
-        path = PLATFORM_ROOT / path
+    path = PLATFORM_ROOT / path_value
     with path.open("r", encoding="utf-8") as handle:
         return path, yaml.safe_load(handle)
 
@@ -377,10 +375,7 @@ def main() -> int:
     with (output_dir / "tracking_summary.json").open("w", encoding="utf-8") as handle:
         json.dump(tracking, handle, ensure_ascii=False, indent=2, allow_nan=False)
 
-    config_dir = Path(args.generated_config_dir)
-    if not config_dir.is_absolute():
-        config_dir = PLATFORM_ROOT / config_dir
-    config_dir = config_dir / timestamp
+    config_dir = PLATFORM_ROOT / args.generated_config_dir / timestamp
     config_dir.mkdir(parents=True, exist_ok=False)
     generated = []
     generated.extend(

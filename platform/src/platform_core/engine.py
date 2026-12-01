@@ -16,11 +16,11 @@ from src.platform_core.data import LocalCsvBarData
 from src.platform_core.data_store import MarketDataStore, assets_from_config
 from src.platform_core.execution import ExecutionConfig, ExecutionEngine
 from src.platform_core.metrics import compute_period_metrics
-from src.platform_core.models import PortfolioState, Position, date_str
+from src.platform_core.models import Order, PortfolioState, Position, Trade, date_str
 from src.platform_core.runtime_config import apply_runtime_dates
 from src.platform_core.slippage import SLIPPAGE_SCENARIOS, apply_slippage_scenario
 from src.platform_core.storage import InMemoryStore, SQLiteStore, write_csv_rows, write_json
-from src.platform_core.strategy import StrategyContext
+from src.platform_core.strategy import Strategy, StrategyContext
 from src.platform_core.strategy_registry import get_strategy_class
 
 PLATFORM_ROOT = Path(__file__).resolve().parents[2]
@@ -49,6 +49,49 @@ def load_strategy_config(payload: Any) -> dict[str, Any]:
     if len(universe) != len(set(universe)):
         raise ValueError("Platform strategy universe contains duplicate asset IDs.")
     return dict(payload)
+
+
+def initialize_strategy(
+    config: dict[str, Any], context: StrategyContext, store: InMemoryStore | SQLiteStore,
+) -> tuple[Strategy, int, dict[str, Any]]:
+    if config.get("cancel_pending_on_start", False):
+        context.state.pending_intents.clear()
+    strategy_cls = get_strategy_class(config["strategy_name"])
+    version_id = store.ensure_builtin_version(strategy_cls, context.params)
+    identity = {
+        "strategy_name": config["strategy_name"],
+        "params": context.params,
+        "source_hash": store.get_strategy_version(version_id)["source_hash"],
+    }
+    strategy = strategy_cls()
+    strategy.initialize(context)
+    return strategy, version_id, identity
+
+
+def process_strategy_day(
+    strategy: Strategy, context: StrategyContext, execution: ExecutionEngine,
+    identity: dict[str, Any], skipped_orders: list[Order] | None = None,
+) -> tuple[list[Order], list[Trade]]:
+    """Execute earlier signals first. Today's closing signal becomes a pending target."""
+    state = context.state
+    state.decrement_cooldowns()
+    pending = state.pending_target(context.date)
+    orders, trades = [], []
+    if pending is not None:
+        orders, trades = execution.apply_target(
+            current_date=context.date, state=state, assets=context.assets, bars=context.bars,
+            target=pending, cooldown_days=int(context.runtime.get("cooldown_days", 0)),
+            close_absent_positions=False,
+            skipped_orders=skipped_orders,
+        )
+    target = strategy.generate_targets(context)
+    if target is not None:
+        unknown = set(target.weights) - context.assets.keys()
+        if unknown:
+            raise ValueError(f"Target portfolio contains unknown assets: {sorted(unknown)}")
+        state.replace_pending(target, context.date)
+    state.strategy_state["_strategy_runtime"] = {"identity": identity, "runtime": context.runtime}
+    return orders, trades
 
 
 class PlatformBacktestEngine:
@@ -116,10 +159,10 @@ class PlatformBacktestEngine:
         order_rows: list[dict[str, Any]] = []
         skipped_order_rows: list[dict[str, Any]] = []
         trade_rows: list[dict[str, Any]] = []
-        active_strategy = None
-        active_strategy_runtime: dict[str, Any] = {}
-        active_strategy_version_id: int | None = None
-        identity = {"strategy_name": self.strategy_config["strategy_name"], "params": self.strategy_config.get("params", {})}
+        strategy = None
+        runtime: dict[str, Any] = {}
+        params = self.strategy_config.get("params", {})
+        daily_checkpoints = (self.config.get("backtest") or {}).get("enable_checkpoints", False)
         portfolio = self.config.get("portfolio", {})
         initial_equity = float(portfolio.get("initial_equity") or portfolio.get("initial_cash") or 1.0)
 
@@ -130,68 +173,16 @@ class PlatformBacktestEngine:
             apply_due_dividends(self.dividends, state, self.code_to_asset_id, current_date)
 
             bars = self.data.bars_on(current_date)
-            if active_strategy is None:
-                if self.strategy_config.get("cancel_pending_on_start", False):
-                    state.pending_intents.clear()
-                strategy_cls = get_strategy_class(self.strategy_config["strategy_name"])
-                version_id = self.store.ensure_builtin_version(strategy_cls, self.strategy_config.get("params", {}))
-                self.strategy_config["strategy_version_id"] = version_id
-                identity["source_hash"] = self.store.get_strategy_version(version_id)["source_hash"]
-                self.store.add_strategy_reference(int(version_id), "backtest", str(backtest_id))
-                active_strategy = strategy_cls()
-                active_strategy_runtime = {}
-                init_context = StrategyContext(
-                    date=current_date,
-                    assets=self.assets,
-                    bars=bars,
-                    state=state,
-                    data=self.data,
-                    params=self.strategy_config.get("params", {}),
-                    runtime=active_strategy_runtime,
-                )
-                active_strategy.initialize(init_context)
-                active_strategy_version_id = int(version_id)
+            context = StrategyContext(current_date, self.assets, bars, state, self.data, params, runtime)
+            if strategy is None:
+                strategy, version_id, identity = initialize_strategy(self.strategy_config, context, self.store)
+                self.store.add_strategy_reference(version_id, "backtest", str(backtest_id))
 
-            state.decrement_cooldowns()
-            pending_target = state.pending_target(current_date)
-            if pending_target is not None:
-                skipped_orders = []
-                orders, trades = self.execution.apply_target(
-                    current_date=current_date,
-                    state=state,
-                    assets=self.assets,
-                    bars=bars,
-                    target=pending_target,
-                    cooldown_days=int(active_strategy_runtime.get("cooldown_days", 0)),
-                    close_absent_positions=False,
-                    signal_dates=state.pending_signal_dates(current_date),
-                    skipped_orders=skipped_orders,
-                )
-                order_rows.extend(order.to_row() for order in orders)
-                skipped_order_rows.extend(order.to_row() for order in skipped_orders)
-                trade_rows.extend(trade.to_row() for trade in trades)
-
-            assert active_strategy is not None
-            context = StrategyContext(
-                date=current_date,
-                assets=self.assets,
-                bars=bars,
-                state=state,
-                data=self.data,
-                params=self.strategy_config.get("params", {}),
-                runtime=active_strategy_runtime,
-            )
-            target = active_strategy.generate_targets(context)
-            if target is not None:
-                unknown = set(target.weights) - set(self.assets)
-                if unknown:
-                    raise ValueError(f"Target portfolio contains unknown assets: {sorted(unknown)}")
-                state.replace_pending(target, current_date)
-
-            state.strategy_state["_strategy_runtime"] = {
-                "identity": identity,
-                "runtime": active_strategy_runtime,
-            }
+            skipped_orders: list[Order] = []
+            orders, trades = process_strategy_day(strategy, context, self.execution, identity, skipped_orders)
+            order_rows.extend(order.to_row() for order in orders)
+            skipped_order_rows.extend(order.to_row() for order in skipped_orders)
+            trade_rows.extend(trade.to_row() for trade in trades)
 
             prices = {asset_id: bar.close for asset_id, bar in bars.items()}
             total_value = state.total_value(prices)
@@ -202,7 +193,7 @@ class PlatformBacktestEngine:
                     "total_value": total_value,
                     "cash": state.cash,
                     "pending_intent_count": len(state.pending_intents),
-                    "strategy_version_id": active_strategy_version_id,
+                    "strategy_version_id": version_id,
                 }
             )
             for asset_id, position in sorted(state.positions.items()):
@@ -220,17 +211,10 @@ class PlatformBacktestEngine:
                 )
 
             state.last_date = current_date
-            if (self.config.get("backtest") or {}).get("enable_checkpoints", False):
+            if daily_checkpoints or current_date == self.data.calendar[-1]:
                 checkpoint_path = self.checkpoint_dir / f"{date_str(current_date)}.json"
                 write_json(checkpoint_path, state.to_dict())
                 self.store.add_checkpoint(self.run_id, date_str(current_date), checkpoint_path)
-
-        if not (self.config.get("backtest") or {}).get("enable_checkpoints", False) and self.data.calendar:
-            last_date = self.data.calendar[-1]
-            checkpoint_path = self.checkpoint_dir / f"{date_str(last_date)}.json"
-            write_json(checkpoint_path, state.to_dict())
-            self.store.add_checkpoint(self.run_id, date_str(last_date), checkpoint_path)
-
 
         write_csv_rows(self.output_dir / "nav.csv", nav_rows)
         write_csv_rows(self.output_dir / "positions.csv", position_rows)

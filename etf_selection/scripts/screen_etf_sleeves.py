@@ -24,11 +24,6 @@ from src.selection import (
 )
 
 
-def resolve_repo_path(value: str | Path) -> Path:
-    path = Path(value)
-    return path if path.is_absolute() else REPO_ROOT / path
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description="Screen mainland ETF sleeves and build platform risk-parity basket configs.")
     parser.add_argument("--config", default="etf_selection/configs/etf_universe.yaml", help="ETF selection YAML config path.")
@@ -36,18 +31,18 @@ def main() -> int:
     parser.add_argument("--run-experiments", action="store_true", help="运行同窗口平台对比实验及候选/基线的每月起点敏感性验证。")
     args = parser.parse_args()
 
-    config_path = resolve_repo_path(args.config)
+    config_path = REPO_ROOT / args.config
     config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     paths = config.get("paths", {})
-    report_dir = resolve_repo_path(paths.get("report_dir", "etf_selection/results/screening")) / timestamp
-    generated_dir = resolve_repo_path(paths.get("generated_config_dir", "etf_selection/results/configs/etf_sleeves")) / timestamp
+    report_dir = REPO_ROOT / paths.get("report_dir", "etf_selection/results/screening") / timestamp
+    generated_dir = REPO_ROOT / paths.get("generated_config_dir", "etf_selection/results/configs/etf_sleeves") / timestamp
 
     try:
         ranking, sleeve_corrs, candidates = screen_sleeves(config, allow_raw_prices=args.allow_raw_prices)
     except MarketDataUnavailable:
         command = [sys.executable, str(REPO_ROOT / "platform/scripts/sync_all_market_data.py"),
-                   "--data-dir", str(resolve_repo_path(paths.get("data_dir", "platform/data")))]
+                   "--data-dir", str(REPO_ROOT / paths.get("data_dir", "platform/data"))]
         for item in config.get("candidates", []):
             if item.get("include", True):
                 command.extend(["--asset", f"{item['code']}.{item.get('exchange', 'SH')}:{item.get('asset_type', 'etf')}"])
@@ -55,7 +50,7 @@ def main() -> int:
         ranking, sleeve_corrs, candidates = screen_sleeves(config, allow_raw_prices=args.allow_raw_prices)
     basket_frame, basket_corrs = build_baskets(config, ranking, candidates)
     generated_configs = generate_platform_configs(
-        base_config_path=resolve_repo_path(paths.get("platform_base_config", "platform/configs/domestic_rolling_bond_10y.yaml")),
+        base_config_path=REPO_ROOT / paths.get("platform_base_config", "platform/configs/domestic_rolling_bond_10y.yaml"),
         output_dir=generated_dir,
         basket_frame=basket_frame,
         candidates=candidates,

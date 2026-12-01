@@ -9,6 +9,7 @@ from src.platform_core.models import PendingIntent, PortfolioState
 from src.platform_core.sim import SimPortfolio
 from src.platform_core.storage import InMemoryStore, SQLiteStore
 from src.platform_core.strategy import MonthlyEqualWeightStrategy
+from src.platform_dashboard.artifacts import read_portfolio_nav, read_sim_run_table
 
 
 def _portfolio(tmp_path, store):
@@ -61,12 +62,17 @@ def test_failed_advance_preserves_memory_and_checkpoint_and_can_retry(tmp_path, 
         assert portfolio.state.to_dict() == before
         assert portfolio.state_path.read_bytes() == saved
         assert load_shadow_nav(portfolio.portfolio_dir) == []
+        assert read_portfolio_nav(portfolio.portfolio_dir, "sim").empty
+        for name in ("trades", "suggested_orders"):
+            assert read_sim_run_table(portfolio.portfolio_dir, name).empty
         retried = portfolio.advance("2024-01-04")
         assert retried.metrics["trade_count"] == 1
         assert portfolio.state is state_object
         assert portfolio.state.positions["A"].quantity == 100.
         assert portfolio.state.cash == 0.
         assert [row["date"] for row in load_shadow_nav(portfolio.portfolio_dir)] == ["2024-01-03", "2024-01-04"]
+        assert len(read_portfolio_nav(portfolio.portfolio_dir, "sim")) == 2
+        assert len(read_sim_run_table(portfolio.portfolio_dir, "trades")) == 1
     finally:
         store.close()
 
@@ -78,6 +84,29 @@ def test_reload_keeps_the_original_checkpoint_in_run_provenance(tmp_path):
     assert loaded.source_checkpoint == checkpoint
     result = loaded.advance("2024-01-04")
     assert json.loads((result.output_dir / "manifest.json").read_text())["source_checkpoint"] == str(checkpoint)
+
+
+def test_dashboard_uses_one_checkpoint_snapshot_for_positions_and_run_history(tmp_path):
+    portfolio, _ = _portfolio(tmp_path, InMemoryStore())
+    original_state = json.loads(portfolio.state_path.read_text(encoding="utf-8"))
+    portfolio.advance("2024-01-04")
+
+    assert read_portfolio_nav(portfolio.portfolio_dir, "sim", state=original_state).empty
+    assert read_sim_run_table(portfolio.portfolio_dir, "trades", state=original_state).empty
+    assert len(read_portfolio_nav(portfolio.portfolio_dir, "sim")) == 2
+    assert len(read_sim_run_table(portfolio.portfolio_dir, "trades")) == 1
+
+
+def test_unreadable_run_manifest_cannot_hide_published_history(tmp_path):
+    portfolio, _ = _portfolio(tmp_path, InMemoryStore())
+    published = portfolio.advance("2024-01-04").output_dir
+    unfinished = published.parent / "9999_incomplete"
+    unfinished.mkdir()
+    (unfinished / "manifest.json").write_text("{", encoding="utf-8")
+    (unfinished / "nav.csv").write_text("date,total_value,cash\n2024-01-04,9999,9999\n", encoding="utf-8")
+
+    assert [row["total_value"] for row in load_shadow_nav(portfolio.portfolio_dir)] == [1000, 1000]
+    assert read_portfolio_nav(portfolio.portfolio_dir, "sim")["total_value"].tolist() == [1000, 1000]
 
 
 def test_calendar_extension_is_for_signals_and_cannot_create_a_fake_trading_day(tmp_path):
@@ -108,3 +137,4 @@ def test_failed_run_stays_excluded_after_a_later_different_window_commits(tmp_pa
     loaded = SimPortfolio.load("test", portfolio.config, InMemoryStore())
     loaded.advance("2024-01-04")
     assert [row["date"] for row in load_shadow_nav(portfolio.portfolio_dir)] == ["2024-01-04"]
+    assert read_portfolio_nav(portfolio.portfolio_dir, "sim")["date"].dt.date.tolist() == [date(2024, 1, 4)]

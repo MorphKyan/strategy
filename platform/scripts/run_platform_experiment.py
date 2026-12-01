@@ -37,13 +37,11 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    config_path = (ROOT / args.config).resolve() if not Path(args.config).is_absolute() else Path(args.config)
-    baseline_config_path = None
-    if args.baseline_config:
-        baseline_config_path = (ROOT / args.baseline_config).resolve() if not Path(args.baseline_config).is_absolute() else Path(args.baseline_config)
-    db_path = (ROOT / args.db).resolve() if not Path(args.db).is_absolute() else Path(args.db)
-    raw_root = (ROOT / args.raw_root).resolve() if not Path(args.raw_root).is_absolute() else Path(args.raw_root)
-    report_root = (ROOT / args.report_root).resolve() if not Path(args.report_root).is_absolute() else Path(args.report_root)
+    config_path = (ROOT / args.config).resolve()
+    baseline_config_path = (ROOT / args.baseline_config).resolve() if args.baseline_config else None
+    db_path = (ROOT / args.db).resolve()
+    raw_root = (ROOT / args.raw_root).resolve()
+    report_root = (ROOT / args.report_root).resolve()
 
     scenario_names = resolve_slippage_scenarios(args.slippage_scenario)
     for scenario in scenario_names:

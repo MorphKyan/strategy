@@ -42,7 +42,7 @@ def test_qdii_selection_uses_guarded_platform_cli_and_reports_both_return_bases(
     assert str(days[-3].date()) in report
 
 
-@pytest.mark.parametrize("missing", ["nav_file", "cum_nav", "ter"])
+@pytest.mark.parametrize("missing", ["nav_file", "cum_nav", "ter", "null_ter"])
 def test_missing_qdii_inputs_reject_instead_of_fabricating_scores(qdii_data, missing):
     data_dir, _, config = qdii_data
     path = data_dir / "etf_nav/513100.csv"
@@ -51,6 +51,8 @@ def test_missing_qdii_inputs_reject_instead_of_fabricating_scores(qdii_data, mis
     elif missing == "cum_nav":
         frame = pd.read_csv(path).drop(columns="cum_nav")
         frame.to_csv(path, index=False)
+    elif missing == "null_ter":
+        config["candidates"][0]["ter"] = None
     else:
         config["candidates"][0].pop("ter")
     ranking, _, candidates = selection.screen_sleeves(config)

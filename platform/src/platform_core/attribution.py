@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from src.platform_core.models import date_str, parse_date
+from src.platform_core.storage import committed_sim_run_files
 
 MIN_OBSERVATIONS = 5  # 少于 5 个共同收益观测视为样本不足
 
@@ -61,21 +62,12 @@ def load_shadow_nav(sim_dir: str | Path) -> list[dict[str, Any]]:
         raise FileNotFoundError(f"影子组合 runs 目录不存在: {runs_dir}")
     state_path = Path(sim_dir) / "portfolio_state.json"
     committed_through = None
-    committed_runs = set()
+    state = {}
     if state_path.exists():
         state = json.loads(state_path.read_text(encoding="utf-8"))
         committed_through = date_str(state.get("last_date")) or ""
-        committed_runs = set(state.get("committed_run_ids", []))
     by_date: dict[str, dict[str, Any]] = {}
-    for run_dir in sorted(runs_dir.iterdir()):
-        nav_path = run_dir / "nav.csv"
-        if not nav_path.exists() or nav_path.stat().st_size == 0:
-            continue
-        manifest_path = run_dir / "manifest.json"
-        if manifest_path.exists():
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            if manifest.get("requires_state_commit") and run_dir.name not in committed_runs:
-                continue
+    for nav_path in committed_sim_run_files(Path(sim_dir), "nav.csv", state):
         with nav_path.open("r", encoding="utf-8-sig", newline="") as handle:
             for row in csv.DictReader(handle):
                 if committed_through is not None and row["date"] > committed_through:

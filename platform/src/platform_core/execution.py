@@ -120,7 +120,6 @@ class ExecutionEngine:
         target: TargetPortfolio,
         cooldown_days: int = 0,
         close_absent_positions: bool = True,
-        signal_dates: dict[str, date] | None = None,
         skipped_orders: list[Order] | None = None,
     ) -> tuple[list[Order], list[Trade]]:
         prices = {asset_id: self._price_for_bar(bar) for asset_id, bar in bars.items()}
@@ -138,7 +137,7 @@ class ExecutionEngine:
             buffer_scale = 1.0
         effective_weights = {asset_id: weight * buffer_scale for asset_id, weight in target.weights.items()}
 
-        for asset_id, target_weight in effective_weights.items():
+        for asset_id in effective_weights:
             if asset_id not in assets:
                 raise ValueError(f"Unknown asset in target portfolio: {asset_id}")
 
@@ -156,15 +155,11 @@ class ExecutionEngine:
             diff_value = target_value - current_value
             trade_plan.append((asset_id, diff_value, price))
 
-        for asset_id, _, _ in self._sort_trade_plan(trade_plan):
+        for asset_id, diff_value, valuation_price in self._sort_trade_plan(trade_plan):
             asset = assets[asset_id]
             bar = bars[asset_id]
-            valuation_price = prices[asset_id]
             position = state.position(asset_id)
-            current_value = position.quantity * valuation_price
             target_weight = effective_weights.get(asset_id, 0.0)
-            target_value = target_weight * state_value
-            diff_value = target_value - current_value
             tolerance = float((self.config.weight_tolerance_by_asset_id or {}).get(
                 asset_id, self.config.weight_tolerance
             ))
@@ -185,10 +180,11 @@ class ExecutionEngine:
             elif side == "SELL" and bar.limit_down is not None:
                 execution_price = max(execution_price, bar.limit_down)
             quantity = planned_quantity
-            one_lot_value = execution_price * max(1, int(asset.lot_size))
+            one_lot_value = execution_price * asset.lot_size
             if self.config.skip_below_lot and quantity <= 0 and abs(diff_value) < one_lot_value:
                 state.pending_intents.pop(asset_id, None)
                 continue
+            intent = state.pending_intents.get(asset_id)
             order = Order(
                 order_id=f"O{next(self._order_ids):08d}",
                 date=current_date,
@@ -197,7 +193,7 @@ class ExecutionEngine:
                 quantity=quantity,
                 price=execution_price,
                 target_weight=target_weight,
-                signal_date=self._signal_date_for(asset_id, current_date, state, signal_dates),
+                signal_date=(intent.signal_date or intent.created_date) if intent else current_date,
             )
 
             failure = self._validate_order(order, bar, valuation_price)
@@ -362,20 +358,6 @@ class ExecutionEngine:
             "原油",
         ]
         return any(keyword in name for keyword in keywords)
-
-    @staticmethod
-    def _signal_date_for(
-        asset_id: str,
-        current_date: date,
-        state: PortfolioState,
-        signal_dates: dict[str, date] | None,
-    ) -> date:
-        if signal_dates and asset_id in signal_dates:
-            return signal_dates[asset_id]
-        intent = state.pending_intents.get(asset_id)
-        if intent is not None:
-            return intent.signal_date or intent.created_date
-        return current_date
 
     def _sort_trade_plan(self, trade_plan: list[tuple[str, float, float]]) -> list[tuple[str, float, float]]:
         if self.config.order_priority == "target_gap_desc":

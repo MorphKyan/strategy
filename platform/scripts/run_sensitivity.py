@@ -84,10 +84,10 @@ def main() -> int:
     if args.calendar_month_step is not None and args.calendar_month_step <= 0:
         raise ValueError("--calendar-month-step must be positive.")
 
-    config_path = (ROOT / args.config).resolve() if not Path(args.config).is_absolute() else Path(args.config)
-    db_path = (ROOT / args.db).resolve() if not Path(args.db).is_absolute() else Path(args.db)
-    raw_root = (ROOT / args.raw_root).resolve() if not Path(args.raw_root).is_absolute() else Path(args.raw_root)
-    report_root = (ROOT / args.report_root).resolve() if not Path(args.report_root).is_absolute() else Path(args.report_root)
+    config_path = (ROOT / args.config).resolve()
+    db_path = (ROOT / args.db).resolve()
+    raw_root = (ROOT / args.raw_root).resolve()
+    report_root = (ROOT / args.report_root).resolve()
 
     base_config = apply_runtime_dates(yaml.safe_load(config_path.read_text(encoding="utf-8")),
                                       start_date=args.start_date, end_date=args.end_date)

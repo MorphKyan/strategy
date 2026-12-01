@@ -24,11 +24,9 @@ def main() -> int:
     parser.add_argument("--output-dir", help="Override simulated portfolio output root.")
     args = parser.parse_args()
 
-    config_path = (ROOT / args.config).resolve() if not Path(args.config).is_absolute() else Path(args.config)
-    db_path = (ROOT / args.db).resolve() if not Path(args.db).is_absolute() else Path(args.db)
-    output_dir = None
-    if args.output_dir:
-        output_dir = (ROOT / args.output_dir).resolve() if not Path(args.output_dir).is_absolute() else Path(args.output_dir)
+    config_path = (ROOT / args.config).resolve()
+    db_path = (ROOT / args.db).resolve()
+    output_dir = (ROOT / args.output_dir).resolve() if args.output_dir else None
 
     config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     sim_root = Path(output_dir or config.get("output", {}).get("sim_dir", "results/sim_portfolios"))
@@ -41,7 +39,7 @@ def main() -> int:
         if resume:
             portfolio = SimPortfolio.load(args.portfolio_id, config, store, output_root=output_dir)
         else:
-            checkpoint_path = (ROOT / args.checkpoint).resolve() if not Path(args.checkpoint).is_absolute() else Path(args.checkpoint)
+            checkpoint_path = (ROOT / args.checkpoint).resolve()
             portfolio = SimPortfolio.create_from_checkpoint(
                 checkpoint_path=checkpoint_path, config=config, store=store,
                 portfolio_id=args.portfolio_id, output_root=output_dir,

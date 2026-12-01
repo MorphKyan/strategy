@@ -145,6 +145,32 @@ def load_observable_premium(data_dir: str | Path, code: str, asof: pd.Timestamp)
     return frame.set_index("trade_date")
 
 
+def qdii_metrics(data_dir: Path, data: CandidateData, asof: pd.Timestamp) -> dict[str, Any]:
+    code = str(data.meta["code"])
+    try:
+        expense_ratio = float(data.meta.get("ter"))
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"QDII 需要明确的非负年费率 ter: {code}") from exc
+    if not math.isfinite(expense_ratio) or expense_ratio < 0:
+        raise ValueError(f"QDII 需要明确的非负年费率 ter: {code}")
+
+    history = load_observable_premium(data_dir, code, asof)
+    market_price = data.price.reindex(history.index)
+    if market_price.isna().any():
+        raise ValueError(f"QDII 调整后价格与可观测净值未对齐: {code}")
+    annualization = 252 / (len(history) - 1)
+    return {
+        "premium_std": float(history["premium"].std()),
+        "expense_ratio": expense_ratio,
+        "premium_window_start": history.index[0].strftime("%Y-%m-%d"),
+        "premium_observed_date": history.index[-1].strftime("%Y-%m-%d"),
+        "premium_start": float(history["premium"].iloc[0]),
+        "premium_end": float(history["premium"].iloc[-1]),
+        "market_annualized_return": float((market_price.iloc[-1] / market_price.iloc[0]) ** annualization - 1),
+        "nav_annualized_return": float((history["cum_nav"].iloc[-1] / history["cum_nav"].iloc[0]) ** annualization - 1),
+    }
+
+
 def normalize(values: pd.Series) -> pd.Series:
     values = pd.to_numeric(values, errors="coerce").fillna(0.0)
     min_value = float(values.min()) if len(values) else 0.0
@@ -215,26 +241,6 @@ def screen_sleeves(config: dict[str, Any], allow_raw_prices: bool = False) -> tu
             eligible = history_years >= min_history_years
             reason = "" if eligible else f"history_years<{min_history_years}"
 
-            premium_metrics = {"is_qdii": is_qdii, "premium_std": None, "expense_ratio": None}
-            if is_qdii:
-                history = load_observable_premium(data_dir, code, train_end)
-                market_price = data.price.reindex(history.index)
-                if market_price.isna().any():
-                    raise ValueError(f"QDII 调整后价格与可观测净值未对齐: {code}")
-                if "ter" not in item or not math.isfinite(float(item["ter"])) or float(item["ter"]) < 0:
-                    raise ValueError(f"QDII 需要明确的非负年费率 ter: {code}")
-                intervals = len(history) - 1
-                premium_metrics.update({
-                    "premium_std": float(history["premium"].std()),
-                    "expense_ratio": float(item["ter"]),
-                    "premium_window_start": history.index[0].strftime("%Y-%m-%d"),
-                    "premium_observed_date": history.index[-1].strftime("%Y-%m-%d"),
-                    "premium_start": float(history["premium"].iloc[0]),
-                    "premium_end": float(history["premium"].iloc[-1]),
-                    "market_annualized_return": float((market_price.iloc[-1] / market_price.iloc[0]) ** (252 / intervals) - 1),
-                    "nav_annualized_return": float((history["cum_nav"].iloc[-1] / history["cum_nav"].iloc[0]) ** (252 / intervals) - 1),
-                })
-
             rows.append(
                 {
                     "code": code,
@@ -257,7 +263,8 @@ def screen_sleeves(config: dict[str, Any], allow_raw_prices: bool = False) -> tu
                     "factor_source": data.factor_source,
                     "eligible": eligible,
                     "reject_reason": reason,
-                    **premium_metrics,
+                    "is_qdii": is_qdii,
+                    **(qdii_metrics(data_dir, data, train_end) if is_qdii else {"premium_std": None, "expense_ratio": None}),
                 }
             )
             candidates[code] = data
@@ -299,7 +306,7 @@ def screen_sleeves(config: dict[str, Any], allow_raw_prices: bool = False) -> tu
             frame.loc[frame["code"] == code, "peer_representative_corr"] = peer_corr
 
     frame["history_score"] = frame["history_years"].fillna(0).clip(upper=10) / 10
-    frame["liquidity_score"] = normalize(frame["avg_amount_252d"].fillna(0).map(lambda value: math.log1p(float(value))))
+    frame["liquidity_score"] = normalize(frame["avg_amount_252d"].fillna(0).map(math.log1p))
     frame["representative_corr_score"] = frame["peer_representative_corr"].fillna(0).clip(0, 1)
     frame["data_quality_score"] = (1 - frame["suspension_ratio"].fillna(1)).clip(0, 1)
     frame["volatility_sanity_score"] = 0.0
@@ -323,11 +330,11 @@ def screen_sleeves(config: dict[str, Any], allow_raw_prices: bool = False) -> tu
     
     qdii_mask = (frame["sleeve"] == "qdii") & frame["eligible"]
     if qdii_mask.any():
-        qdii_group = frame[qdii_mask].copy()
+        qdii_group = frame.loc[qdii_mask]
         cost_score = 1.0 - normalize(qdii_group["expense_ratio"])
         premium_std_score = 1.0 - normalize(qdii_group["premium_std"])
-        liquidity_score = normalize(qdii_group["avg_amount_252d"].fillna(0).map(lambda x: math.log1p(float(x))))
-        history_score = qdii_group["history_years"].fillna(0).clip(upper=10) / 10.0
+        liquidity_score = normalize(qdii_group["avg_amount_252d"].fillna(0).map(math.log1p))
+        history_score = qdii_group["history_score"]
         
         qdii_weights = selection.get("scoring", {}).get("sleeve_qdii", {})
         w_cost = float(qdii_weights.get("expense_ratio", 0.30))
@@ -377,7 +384,7 @@ def build_baskets(
     required_sleeves = list(selection.get("required_sleeves", ["gold", "hs300", "commodity", "bond"]))
     min_common_history_years = float(selection.get("min_common_history_years", 3.0))
     train_end, test_start = sample_split(config)
-    eligible = ranking[ranking["eligible"] == True].copy()
+    eligible = ranking.loc[ranking["eligible"]]
     options_by_sleeve: dict[str, list[list[str]]] = {}
     for sleeve in required_sleeves:
         if sleeve == "commodity":
@@ -391,17 +398,18 @@ def build_baskets(
             )
             options_by_sleeve[sleeve] = [[code] for code in codes]
 
-    if any(not options_by_sleeve.get(sleeve) for sleeve in required_sleeves):
+    if not options_by_sleeve or not all(options_by_sleeve.values()):
         return pd.DataFrame(), {}
 
     rows: list[dict[str, Any]] = []
     corr_by_basket: dict[str, pd.DataFrame] = {}
     basket_weights = selection.get("scoring", {}).get("basket", {})
-    scores_by_code = ranking.set_index("code")["sleeve_score"]
-    for index, option_tuple in enumerate(itertools.product(*(options_by_sleeve[sleeve] for sleeve in required_sleeves)), start=1):
+    ranking_by_code = ranking.set_index("code")
+    for index, option_tuple in enumerate(itertools.product(*options_by_sleeve.values()), start=1):
         codes = list(dict.fromkeys(itertools.chain.from_iterable(option_tuple)))
         prices = pd.concat([candidates[code].price.loc[:train_end] for code in codes], axis=1, join="inner")
-        if prices.empty:
+        common_years = len(prices) / 252
+        if common_years < min_common_history_years or len(prices) < 2:
             continue
         returns = prices.pct_change().dropna()
         if returns.empty:
@@ -415,11 +423,9 @@ def build_baskets(
         inv_vol = (1.0 / vol.replace(0, pd.NA)).dropna()
         weights = inv_vol / inv_vol.sum() if len(inv_vol) else pd.Series(dtype=float)
         hhi = float((weights**2).sum()) if len(weights) else 1.0
-        common_years = len(prices) / 252
-        if common_years < min_common_history_years:
-            continue
-        liquidity = float(pd.Series([candidates[code].amount.loc[:train_end].tail(252).mean() for code in codes]).mean())
-        sleeve_scores = scores_by_code.loc[codes].mean()
+        members = ranking_by_code.loc[codes]
+        liquidity = float(members["avg_amount_252d"].mean())
+        sleeve_scores = members["sleeve_score"].mean()
         history_score = min(common_years / 10.0, 1.0)
         corr_score = 1 - min(avg_abs_corr, 1.0)
         concentration_score = 1 - min(hhi, 1.0)
@@ -544,7 +550,7 @@ def write_report(
             "train_end_date": train_end.strftime("%Y-%m-%d"),
             "test_start_date": test_start.strftime("%Y-%m-%d"),
             "generated_configs": [str(path) for path in generated_configs],
-            "eligible_count": int((ranking["eligible"] == True).sum()) if not ranking.empty else 0,
+            "eligible_count": int(ranking["eligible"].sum()) if not ranking.empty else 0,
             "basket_count": int(len(basket_frame)),
         },
     )

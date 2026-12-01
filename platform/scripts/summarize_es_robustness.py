@@ -208,15 +208,9 @@ def main() -> int:
     args = parse_args()
     if args.minimum_active_observations < 2:
         raise ValueError("minimum-active-observations must be at least 2.")
-    backtest_root = Path(args.backtest_root)
-    report_root = Path(args.sensitivity_report_root)
-    output_dir = Path(args.output_dir)
-    if not backtest_root.is_absolute():
-        backtest_root = PLATFORM_ROOT / backtest_root
-    if not report_root.is_absolute():
-        report_root = PLATFORM_ROOT / report_root
-    if not output_dir.is_absolute():
-        output_dir = PLATFORM_ROOT / output_dir
+    backtest_root = PLATFORM_ROOT / args.backtest_root
+    report_root = PLATFORM_ROOT / args.sensitivity_report_root
+    output_dir = PLATFORM_ROOT / args.output_dir
     output_dir.mkdir(parents=True, exist_ok=False)
 
     performance_rows: list[dict[str, object]] = []

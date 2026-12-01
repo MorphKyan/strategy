@@ -31,11 +31,9 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    config_path = (ROOT / args.config).resolve() if not Path(args.config).is_absolute() else Path(args.config)
-    db_path = (ROOT / args.db).resolve() if not Path(args.db).is_absolute() else Path(args.db)
-    output_dir = None
-    if args.output_dir:
-        output_dir = (ROOT / args.output_dir).resolve() if not Path(args.output_dir).is_absolute() else Path(args.output_dir)
+    config_path = (ROOT / args.config).resolve()
+    db_path = (ROOT / args.db).resolve()
+    output_dir = (ROOT / args.output_dir).resolve() if args.output_dir else None
 
     base_config = apply_runtime_dates(yaml.safe_load(config_path.read_text(encoding="utf-8")),
                                       start_date=args.start_date, end_date=args.end_date)

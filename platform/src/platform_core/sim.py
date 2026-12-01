@@ -12,12 +12,11 @@ from src.platform_core.corporate_actions import (
 )
 from src.platform_core.data import LocalCsvBarData
 from src.platform_core.data_store import MarketDataStore, assets_from_config
-from src.platform_core.engine import load_checkpoint, load_strategy_config
+from src.platform_core.engine import initialize_strategy, load_checkpoint, load_strategy_config, process_strategy_day
 from src.platform_core.execution import ExecutionConfig, ExecutionEngine
 from src.platform_core.models import PortfolioState, date_str, parse_date
 from src.platform_core.storage import InMemoryStore, SQLiteStore, write_csv_rows, write_json
 from src.platform_core.strategy import StrategyContext
-from src.platform_core.strategy_registry import get_strategy_class
 
 
 @dataclass
@@ -115,11 +114,9 @@ class SimPortfolio:
         order_rows: list[dict[str, Any]] = []
         trade_rows: list[dict[str, Any]] = []
         nav_rows: list[dict[str, Any]] = []
-        active_strategy = None
-        active_strategy_runtime: dict[str, Any] = {}
-        active_strategy_version_id: int | None = None
-        identity = {"strategy_name": self.strategy_config["strategy_name"],
-                    "params": self.strategy_config.get("params", {})}
+        strategy = None
+        runtime: dict[str, Any] = {}
+        params = self.strategy_config.get("params", {})
 
         resolve_split_effective_dates(self.splits, self.code_to_asset_id, data)
 
@@ -135,71 +132,19 @@ class SimPortfolio:
             apply_due_dividends(self.dividends, state, self.code_to_asset_id, current_date)
 
             bars = data.bars_on(current_date)
-            if active_strategy is None:
-                if self.strategy_config.get("cancel_pending_on_start", False):
-                    state.pending_intents.clear()
-                strategy_cls = get_strategy_class(self.strategy_config["strategy_name"])
-                version_id = self.store.ensure_builtin_version(strategy_cls, self.strategy_config.get("params", {}))
-                self.strategy_config["strategy_version_id"] = version_id
-                identity["source_hash"] = self.store.get_strategy_version(version_id)["source_hash"]
-                self.store.add_portfolio_reference(int(version_id), self.portfolio_id)
-                active_strategy = strategy_cls()
-                active_strategy_runtime = {}
-                active_strategy.initialize(
-                    StrategyContext(
-                        date=current_date,
-                        assets=self.assets,
-                        bars=bars,
-                        state=state,
-                        data=data,
-                        params=self.strategy_config.get("params", {}),
-                        runtime=active_strategy_runtime,
-                    )
-                )
+            context = StrategyContext(current_date, self.assets, bars, state, data, params, runtime)
+            if strategy is None:
+                strategy, version_id, identity = initialize_strategy(self.strategy_config, context, self.store)
+                self.store.add_portfolio_reference(version_id, self.portfolio_id)
                 saved = state.strategy_state.get("_strategy_runtime", {})
                 if saved.get("identity") == identity:
-                    active_strategy_runtime.update(saved["runtime"])
-                elif "opened" in active_strategy_runtime and any(
-                    position.quantity > 1e-9 for position in state.positions.values()
-                ):
-                    active_strategy_runtime["opened"] = True
-                active_strategy_version_id = int(version_id)
+                    runtime.update(saved["runtime"])
+                elif "opened" in runtime and any(position.quantity > 1e-9 for position in state.positions.values()):
+                    runtime["opened"] = True
 
-            state.decrement_cooldowns()
-            pending_target = state.pending_target(current_date)
-            if pending_target is not None:
-                orders, trades = self.execution.apply_target(
-                    current_date=current_date,
-                    state=state,
-                    assets=self.assets,
-                    bars=bars,
-                    target=pending_target,
-                    cooldown_days=int(active_strategy_runtime.get("cooldown_days", 0)),
-                    close_absent_positions=False,
-                    signal_dates=state.pending_signal_dates(current_date),
-                )
-                order_rows.extend(order.to_row() for order in orders)
-                trade_rows.extend(trade.to_row() for trade in trades)
-
-            assert active_strategy is not None
-            target = active_strategy.generate_targets(
-                StrategyContext(
-                    date=current_date,
-                    assets=self.assets,
-                    bars=bars,
-                    state=state,
-                    data=data,
-                    params=self.strategy_config.get("params", {}),
-                    runtime=active_strategy_runtime,
-                )
-            )
-            if target is not None:
-                unknown = set(target.weights) - set(self.assets)
-                if unknown:
-                    raise ValueError(f"Target portfolio contains unknown assets: {sorted(unknown)}")
-                state.replace_pending(target, current_date)
-
-            state.strategy_state["_strategy_runtime"] = {"identity": identity, "runtime": active_strategy_runtime}
+            orders, trades = process_strategy_day(strategy, context, self.execution, identity)
+            order_rows.extend(order.to_row() for order in orders)
+            trade_rows.extend(trade.to_row() for trade in trades)
 
             prices = {asset_id: bar.close for asset_id, bar in bars.items()}
             total_value = state.total_value(prices)
@@ -209,16 +154,11 @@ class SimPortfolio:
                     "total_value": total_value,
                     "cash": state.cash,
                     "pending_intent_count": len(state.pending_intents),
-                    "strategy_version_id": active_strategy_version_id,
+                    "strategy_version_id": version_id,
                 }
             )
             state.last_date = current_date
 
-        write_json(run_dir / "manifest.json", {"requires_state_commit": True})
-        write_csv_rows(run_dir / "suggested_orders.csv", order_rows)
-        write_csv_rows(run_dir / "trades.csv", trade_rows)
-        write_csv_rows(run_dir / "nav.csv", nav_rows)
-        write_json(run_dir / "portfolio_state.json", state.to_dict())
         metrics = {
             "portfolio_id": self.portfolio_id,
             "asof_date": date_str(target_date),
@@ -241,6 +181,10 @@ class SimPortfolio:
                 "metrics": metrics,
             },
         )
+        write_csv_rows(run_dir / "suggested_orders.csv", order_rows)
+        write_csv_rows(run_dir / "trades.csv", trade_rows)
+        write_csv_rows(run_dir / "nav.csv", nav_rows)
+        write_json(run_dir / "portfolio_state.json", state.to_dict())
         committed_run_ids = [*self.committed_run_ids, run_dir.name]
         write_json(self.state_path, state.to_dict() | {"committed_run_ids": committed_run_ids})
         self.state.__dict__.update(state.__dict__)

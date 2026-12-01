@@ -5,6 +5,7 @@ import hashlib
 import inspect
 import json
 import sqlite3
+from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -35,6 +36,22 @@ def write_csv_rows(path: Path, rows: list[dict[str, Any]]) -> None:
             writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
             writer.writeheader()
             writer.writerows(rows)
+
+
+def committed_sim_run_files(portfolio_dir: Path, filename: str, state: dict[str, Any]) -> Iterator[Path]:
+    """Read published run segments in replay order, including archives predating the commit marker."""
+    committed = set(state.get("committed_run_ids", []))
+    for path in sorted((portfolio_dir / "runs").glob(f"*/{filename}")):
+        if path.parent.name not in committed:
+            try:
+                manifest = json.loads(path.with_name("manifest.json").read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                manifest = {}
+            except (OSError, ValueError):
+                continue
+            if not isinstance(manifest, dict) or manifest.get("requires_state_commit"):
+                continue
+        yield path
 
 
 JSON_ENCODER = json.JSONEncoder(ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
@@ -228,7 +245,7 @@ class InMemoryStore:
         self.versions: dict[int, dict[str, Any]] = {}
         self.backtests: dict[int, dict[str, Any]] = {}
         self.strategy_references: list[dict[str, Any]] = []
-        self.checkpoints: list[dict[str, Any]] = []
+        self.checkpoints: dict[tuple[str, str], dict[str, Any]] = {}
         self.sim_portfolios: dict[str, dict[str, Any]] = {}
         self.sim_portfolio_runs: dict[int, dict[str, Any]] = {}
         self.sim_portfolio_events: list[dict[str, Any]] = []
@@ -290,16 +307,12 @@ class InMemoryStore:
         })
 
     def add_checkpoint(self, run_id: str, date_value: str, path: str | Path) -> None:
-        self.checkpoints = [
-            c for c in self.checkpoints
-            if not (c["run_id"] == run_id and c["date"] == date_value)
-        ]
-        self.checkpoints.append({
+        self.checkpoints[run_id, date_value] = {
             "run_id": run_id,
             "date": date_value,
             "path": str(path),
             "created_at": datetime.now().isoformat(timespec="seconds"),
-        })
+        }
 
     def create_sim_portfolio(self, portfolio_id: str, source_checkpoint: str | Path, state_path: str | Path, config_payload: dict[str, Any]) -> None:
         now = datetime.now().isoformat(timespec="seconds")

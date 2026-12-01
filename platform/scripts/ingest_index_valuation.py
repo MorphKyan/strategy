@@ -178,7 +178,7 @@ def main() -> int:
     args = parser.parse_args()
 
     repo_root = ROOT.parent
-    source_dir = Path(args.source) if Path(args.source).is_absolute() else repo_root / args.source
+    source_dir = repo_root / args.source
     data_dir = Path(args.data_dir) if args.data_dir else ROOT / "data"
     output_dir = Path(args.output) if args.output else data_dir / "index_valuation"
 

@@ -16,6 +16,8 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import FiniteFloat
 
+from src.platform_core.metrics import safe_float
+
 from . import artifacts as data
 from .charts import DOWN, UP, chart, compare_charts, decomposition, line, performance
 
@@ -26,14 +28,6 @@ DIST = ROOT / "dashboard_web" / "dist"
 Kind = Literal["live", "sim"]
 Period = Literal["全部", "近1月", "近3月", "近6月", "今年", "近1年", "近2年", "近3年"]
 Mode = Literal["nav", "return"]
-
-
-def number(value: object) -> float | None:
-    try:
-        result = float(value)
-    except (TypeError, ValueError):
-        return None
-    return result if math.isfinite(result) else None
 
 
 def rows(frame: pd.DataFrame):
@@ -68,7 +62,7 @@ def portfolio_summary(record, nav):
         "kind": record.kind,
         "asOf": None if latest is None else latest["date"].date().isoformat(),
         "businessDaysBehind": None if latest is None else data.business_days_behind(latest["date"]),
-        "totalValue": None if latest is None else number(latest["total_value"]),
+        "totalValue": None if latest is None else safe_float(latest["total_value"]),
         "returnSinceStart": returns["成立以来"],
         "returns": returns,
         "maxDrawdown": data.max_drawdown(nav),
@@ -77,7 +71,7 @@ def portfolio_summary(record, nav):
 
 
 def portfolio_rows():
-    return [portfolio_summary(record, data.read_portfolio_nav(record.path, record.kind))
+    return [portfolio_summary(record, data.read_portfolio_nav(record.path, record.kind, state=record.state))
             for record in data.discover_portfolios(ROOT)]
 
 
@@ -96,8 +90,8 @@ def overview(include_temporary: bool = False):
         metrics = data.read_run_metrics(run.path)
         recent.append({
             **run_choice(run),
-            "annualizedReturn": number(metrics.get("annualized_return")),
-            "maxDrawdown": number(metrics.get("max_drawdown")),
+            "annualizedReturn": safe_float(metrics.get("annualized_return")),
+            "maxDrawdown": safe_float(metrics.get("max_drawdown")),
         })
     return {
         "portfolios": portfolio_rows(),
@@ -119,14 +113,14 @@ def portfolio_choices(summary: bool = False):
 @app.get("/api/portfolio")
 def portfolio_detail(kind: Kind, id: Annotated[str, Query(min_length=1)]):
     record = get_portfolio(kind, id)
-    nav = data.read_portfolio_nav(record.path, kind)
+    nav = data.read_portfolio_nav(record.path, kind, state=record.state)
     summary = data.nav_summary_metrics(nav)
     windows = {}
     series = []
     if not nav.empty:
         drawdown = nav["net_value"] / nav["net_value"].cummax() - 1
         series = [
-            {"date": day.date().isoformat(), "value": number(value), "drawdown": number(loss)}
+            {"date": day.date().isoformat(), "value": safe_float(value), "drawdown": safe_float(loss)}
             for day, value, loss in zip(nav["date"], nav["net_value"], drawdown)
         ]
         for period in ("近1月", "近3月", "近1年"):
@@ -138,7 +132,7 @@ def portfolio_detail(kind: Kind, id: Annotated[str, Query(min_length=1)]):
         if code.isdigit():
             history = data.read_market_history(ROOT, code)
             if not history.empty:
-                price = number(history["close"].iloc[-1])
+                price = safe_float(history["close"].iloc[-1])
                 if price is not None:
                     prices[asset_id] = price
                     dates[asset_id] = history["trade_date"].iloc[-1].date().isoformat()
@@ -146,14 +140,14 @@ def portfolio_detail(kind: Kind, id: Annotated[str, Query(min_length=1)]):
 
     pending = record.state.get("pending_intents") or {}
     ticket = data.latest_ticket(record.path)
-    targets = {asset_id: number(intent.get("target_weight") or 0) for asset_id, intent in pending.items()}
+    targets = {asset_id: safe_float(intent.get("target_weight") or 0) for asset_id, intent in pending.items()}
     target_source = "待执行意图"
     if not targets and ticket is not None and {"asset_id", "weight_target"} <= set(ticket["orders"]):
-        targets = dict(zip(ticket["orders"]["asset_id"].astype(str), map(number, ticket["orders"]["weight_target"])))
+        targets = dict(zip(ticket["orders"]["asset_id"].astype(str), map(safe_float, ticket["orders"]["weight_target"])))
         target_source = f"下单票 {ticket['date']}"
     weights = []
     if not positions.empty or targets:
-        traces = [go.Bar(x=positions["code"].tolist(), y=[number(weight) for weight in positions["weight"]], name="当前")] if not positions.empty else []
+        traces = [go.Bar(x=positions["code"].tolist(), y=[safe_float(weight) for weight in positions["weight"]], name="当前")] if not positions.empty else []
         if targets:
             traces.append(go.Bar(x=[data.asset_code(asset_id) for asset_id in targets], y=list(targets.values()),
                                  name=f"目标 · {target_source}"))
@@ -161,7 +155,7 @@ def portfolio_detail(kind: Kind, id: Annotated[str, Query(min_length=1)]):
 
     return {
         **portfolio_summary(record, nav),
-        "cash": number(record.state.get("cash")),
+        "cash": safe_float(record.state.get("cash")),
         "maxDrawdown": summary["max_drawdown"],
         "metrics": summary,
         "qualityNote": nav.attrs.get("quality_note"),
@@ -173,8 +167,8 @@ def portfolio_detail(kind: Kind, id: Annotated[str, Query(min_length=1)]):
             "date": str(ticket["date"]), "text": ticket["text"], "orders": rows(ticket["orders"]),
         },
         "positions": [
-            {"id": row.asset_id, "code": row.code, "quantity": number(row.quantity),
-             "marketValue": number(row.market_value), "weight": number(row.weight), "priceDate": dates.get(row.asset_id)}
+            {"id": row.asset_id, "code": row.code, "quantity": safe_float(row.quantity),
+             "marketValue": safe_float(row.market_value), "weight": safe_float(row.weight), "priceDate": dates.get(row.asset_id)}
             for row in positions.itertuples(index=False)
         ],
     }
@@ -194,7 +188,7 @@ def portfolio_activity(kind: Kind, id: str):
             "date": "成交日期", "code": "标的代码", "event": "方向", "quantity": "成交数量",
             "price": "成交价（元）", "gross_amount": "成交金额（元）", "fee": "费用（元）",
         }))}]
-    return [{"title": title, "rows": rows(data.read_sim_run_table(record.path, name))}
+    return [{"title": title, "rows": rows(data.read_sim_run_table(record.path, name, state=record.state))}
             for title, name in (("建议订单", "suggested_orders"), ("模拟成交", "trades"))]
 
 
@@ -205,7 +199,7 @@ def portfolio_analysis(
     benchmark_id: str = "", include_temporary: bool = False,
 ):
     record = get_portfolio(kind, id)
-    nav = data.read_portfolio_nav(record.path, kind)
+    nav = data.read_portfolio_nav(record.path, kind, state=record.state)
     if section == "returns":
         return {"charts": decomposition(nav)}
     benchmark, label = pd.DataFrame(), ""
@@ -214,7 +208,7 @@ def portfolio_analysis(
         label = f"回测 · {benchmark_run}"
     elif benchmark_kind and benchmark_id:
         other = get_portfolio(benchmark_kind, benchmark_id)
-        benchmark = data.read_portfolio_nav(other.path, other.kind)
+        benchmark = data.read_portfolio_nav(other.path, other.kind, state=other.state)
         label = f"{'实盘' if other.kind == 'live' else '模拟'} · {benchmark_id}"
     figures, note = performance(nav, period, mode, benchmark, label, log)
     return {"charts": figures, "note": note}
@@ -251,7 +245,7 @@ NUMERIC_METRICS = (
 
 
 def metrics_for(run, source):
-    return {**{key: number(source.get(key)) for key in NUMERIC_METRICS},
+    return {**{key: safe_float(source.get(key)) for key in NUMERIC_METRICS},
             "slippage_scenario": data.infer_slippage_scenario(run.run_id, source)}
 
 
@@ -264,8 +258,8 @@ def run_detail(id: str, include_temporary: bool = False):
     oos = source.get("oos_metrics") or {}
     split = None
     if source.get("training_metrics_available") and source.get("oos_metrics_available"):
-        split = {"training": {key: number(training.get(key)) for key in NUMERIC_METRICS},
-                 "oos": {key: number(oos.get(key)) for key in NUMERIC_METRICS}}
+        split = {"training": {key: safe_float(training.get(key)) for key in NUMERIC_METRICS},
+                 "oos": {key: safe_float(oos.get(key)) for key in NUMERIC_METRICS}}
     return {
         **run_choice(run), "metrics": metrics_for(run, source), "split": split,
         "manifest": json.dumps(run.manifest, ensure_ascii=False, indent=2),

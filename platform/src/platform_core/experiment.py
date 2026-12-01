@@ -9,7 +9,7 @@ from typing import Any
 
 import yaml
 
-from src.platform_core.engine import PlatformBacktestEngine
+from src.platform_core.engine import PlatformBacktestEngine, PlatformBacktestResult
 from src.platform_core.metrics import OOS_START_DATE, TRAINING_END_DATE, build_platform_metrics, comparison_metrics
 from src.platform_core.runtime_config import apply_runtime_dates
 from src.platform_core.slippage import apply_slippage_scenario
@@ -18,18 +18,10 @@ from src.platform_core.visualization import render_platform_charts
 
 
 @dataclass
-class ExperimentRun:
-    label: str
-    run_id: str
-    output_dir: Path
-    metrics: dict[str, Any]
-
-
-@dataclass
 class ExperimentResult:
     report_dir: Path
-    candidate: ExperimentRun
-    baseline: ExperimentRun | None
+    candidate: PlatformBacktestResult
+    baseline: PlatformBacktestResult | None
     metrics_path: Path
     report_path: Path
 
@@ -47,18 +39,18 @@ def run_backtest(
     store: InMemoryStore | SQLiteStore,
     raw_root: str | Path,
     render_charts: bool = True,
-) -> ExperimentRun:
+) -> PlatformBacktestResult:
     runtime_config = copy.deepcopy(config)
     platform = runtime_config.setdefault("platform", {})
     base_name = platform.get("run_name") or strategy_name(runtime_config)
     platform["run_name"] = f"{base_name}_{label}"
     output_root = Path(raw_root) / strategy_name(runtime_config)
     result = PlatformBacktestEngine(config=runtime_config, store=store, output_dir=output_root).run()
-    metrics = build_platform_metrics(result.output_dir)
+    result.metrics = build_platform_metrics(result.output_dir)
     if render_charts:
         chart_paths = render_platform_charts(result.output_dir)
-        metrics["chart_paths"] = [str(path) for path in chart_paths]
-    return ExperimentRun(label=label, run_id=result.run_id, output_dir=result.output_dir, metrics=metrics)
+        result.metrics["chart_paths"] = [str(path) for path in chart_paths]
+    return result
 
 
 def pct_or_na(value: Any) -> str:
@@ -96,8 +88,8 @@ def metric_lines(title: str, metrics: dict[str, Any]) -> list[str]:
 
 def build_report(
     experiment_name: str,
-    candidate: ExperimentRun,
-    baseline: ExperimentRun | None,
+    candidate: PlatformBacktestResult,
+    baseline: PlatformBacktestResult | None,
     candidate_config_path: Path,
     baseline_config_path: Path | None,
     comparison: dict[str, Any],

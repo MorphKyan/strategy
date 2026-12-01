@@ -174,10 +174,6 @@ class PortfolioState:
                if intent.created_date < current_date}
         return TargetPortfolio(due) if due else None
 
-    def pending_signal_dates(self, current_date: date) -> dict[str, date]:
-        return {asset_id: intent.signal_date or intent.created_date
-                for asset_id, intent in self.pending_intents.items() if intent.created_date < current_date}
-
     def replace_pending(self, target: TargetPortfolio, current_date: date) -> None:
         weights = dict(target.weights)
         for asset_id, position in self.positions.items():

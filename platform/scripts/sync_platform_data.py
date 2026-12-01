@@ -20,7 +20,7 @@ def main() -> int:
     parser.add_argument("--fetch", action="store_true", help="Call Finshare. Without this flag, only validate local standard data.")
     args = parser.parse_args()
 
-    config_path = (ROOT / args.config).resolve() if not Path(args.config).is_absolute() else Path(args.config)
+    config_path = (ROOT / args.config).resolve()
     config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     data_config = config.get("data", {})
     assets = assets_from_config(config.get("assets", []))

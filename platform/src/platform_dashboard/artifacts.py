@@ -11,6 +11,7 @@ import pandas as pd
 import yaml
 
 from src.platform_core.metrics import build_platform_metrics
+from src.platform_core.storage import committed_sim_run_files
 
 
 @dataclass(frozen=True)
@@ -605,9 +606,10 @@ class PortfolioRecord:
 def read_portfolio_state(portfolio_dir: Path) -> dict[str, Any]:
     path = portfolio_dir / "portfolio_state.json"
     try:
-        return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    except (OSError, ValueError, json.JSONDecodeError):
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
         return {}
+    return state if isinstance(state, dict) else {}
 
 
 def discover_portfolios(root: Path | None = None) -> list[PortfolioRecord]:
@@ -625,7 +627,24 @@ def discover_portfolios(root: Path | None = None) -> list[PortfolioRecord]:
     return records
 
 
-def read_portfolio_nav(portfolio_dir: Path, kind: str) -> pd.DataFrame:
+def _read_sim_history(portfolio_dir: Path, name: str, state: dict[str, Any] | None) -> pd.DataFrame:
+    if state is None:
+        state = read_portfolio_state(portfolio_dir)
+    parts = []
+    for path in committed_sim_run_files(portfolio_dir, f"{name}.csv", state):
+        try:
+            parts.append(pd.read_csv(path))
+        except (OSError, pd.errors.EmptyDataError, pd.errors.ParserError):
+            continue
+    if not parts:
+        return pd.DataFrame()
+    frame = pd.concat(parts, ignore_index=True)
+    if state and "date" in frame:
+        frame = frame.loc[frame["date"].astype(str) <= (state.get("last_date") or "")]
+    return frame
+
+
+def read_portfolio_nav(portfolio_dir: Path, kind: str, *, state: dict[str, Any] | None = None) -> pd.DataFrame:
     """组合净值序列，统一为 date/net_value 列（蓝图 9.2：sim 历史产物用
     total_value 列，勿改产物，读取层归一）。
 
@@ -633,20 +652,13 @@ def read_portfolio_nav(portfolio_dir: Path, kind: str) -> pd.DataFrame:
     sim 拼接 runs/*/nav.csv 的增量段——advance() 每次只写新处理的日期段，
     全史 = 各段并集；同日重复时保留时间戳更新的一段。
     """
-    parts: list[pd.DataFrame] = []
     if kind == "live":
-        paths = [portfolio_dir / "real_nav.csv"]
-    else:
-        paths = sorted(portfolio_dir.glob("runs/*/nav.csv"))
-    for path in paths:
         try:
-            if path.exists() and path.stat().st_size:
-                parts.append(pd.read_csv(path))
+            frame = pd.read_csv(portfolio_dir / "real_nav.csv")
         except (OSError, pd.errors.EmptyDataError, pd.errors.ParserError):
-            continue
-    if not parts:
-        return pd.DataFrame()
-    frame = pd.concat(parts, ignore_index=True)
+            return pd.DataFrame()
+    else:
+        frame = _read_sim_history(portfolio_dir, "nav", state)
     if "date" not in frame or "total_value" not in frame:
         return pd.DataFrame()
     frame["date"] = pd.to_datetime(frame["date"], errors="coerce")
@@ -808,23 +820,14 @@ def read_live_executions(portfolio_dir: Path) -> pd.DataFrame:
     return ledger.loc[executed, columns].sort_values("date", ascending=False, kind="stable", ignore_index=True)
 
 
-def read_sim_run_table(portfolio_dir: Path, name: str) -> pd.DataFrame:
+def read_sim_run_table(portfolio_dir: Path, name: str, *, state: dict[str, Any] | None = None) -> pd.DataFrame:
     """拼接 sim 组合 runs/*/{name}.csv 增量段（同 read_portfolio_nav 的口径）。
 
     同日重跑 advance 会产生重复行，按整行去重。
     """
     if name not in {"trades", "suggested_orders"}:
         raise ValueError(f"Unsupported sim run table: {name}")
-    parts: list[pd.DataFrame] = []
-    for path in sorted(portfolio_dir.glob(f"runs/*/{name}.csv")):
-        try:
-            if path.exists() and path.stat().st_size:
-                parts.append(pd.read_csv(path))
-        except (OSError, pd.errors.EmptyDataError, pd.errors.ParserError):
-            continue
-    if not parts:
-        return pd.DataFrame()
-    frame = pd.concat(parts, ignore_index=True).drop_duplicates()
+    frame = _read_sim_history(portfolio_dir, name, state).drop_duplicates()
     if "date" in frame:
         frame = frame.sort_values("date", ascending=False)
     return frame.reset_index(drop=True)

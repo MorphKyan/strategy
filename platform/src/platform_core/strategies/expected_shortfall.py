@@ -306,26 +306,15 @@ class RiskParityExpectedShortfallFixedBudgetStrategy(RiskParityStrategy):
             raise ValueError("Risk budget count must match the return matrix columns.")
 
         barrier_scale = 0.01
-        initial_weights = budgets.copy()
 
-        def objective(values: np.ndarray) -> float:
-            expected_shortfall, _ = (
+        def objective(values: np.ndarray) -> tuple[float, np.ndarray]:
+            expected_shortfall, gradient = (
                 RiskParityExpectedShortfallFixedBudgetStrategy._empirical_es_and_gradient(
                     returns, values, confidence_level
                 )
             )
-            return float(
-                expected_shortfall
-                - barrier_scale * np.dot(budgets, np.log(values))
-            )
-
-        def gradient(values: np.ndarray) -> np.ndarray:
-            _, es_gradient = (
-                RiskParityExpectedShortfallFixedBudgetStrategy._empirical_es_and_gradient(
-                    returns, values, confidence_level
-                )
-            )
-            return es_gradient - barrier_scale * budgets / values
+            loss = expected_shortfall - barrier_scale * np.dot(budgets, np.log(values))
+            return float(loss), gradient - barrier_scale * budgets / values
 
         with warnings.catch_warnings():
             warnings.filterwarnings(
@@ -335,8 +324,8 @@ class RiskParityExpectedShortfallFixedBudgetStrategy(RiskParityStrategy):
             )
             solution = minimize(
                 objective,
-                initial_weights,
-                jac=gradient,
+                budgets.copy(),
+                jac=True,
                 method="SLSQP",
                 bounds=[(1e-10, None)] * assets,
                 options={"ftol": 1e-12, "maxiter": 1000, "disp": False},

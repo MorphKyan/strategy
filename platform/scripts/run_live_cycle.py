@@ -136,7 +136,7 @@ def main() -> int:
     p_cycle.add_argument("--shadow", help="Shadow sim portfolio id to advance to the plan date (for monthly attribution).")
 
     args = parser.parse_args()
-    config_path = (ROOT / args.config).resolve() if not Path(args.config).is_absolute() else Path(args.config)
+    config_path = (ROOT / args.config).resolve()
     config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     portfolio_id = args.portfolio or f"live_{config_path.stem}"
     portfolio = LivePortfolio(portfolio_id, config, output_root=args.output_root)

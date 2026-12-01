@@ -77,7 +77,6 @@ class PlanResult:
 class CycleResult:
     portfolio_id: str
     asof_date: date
-    synced: bool
     skipped_non_trading: bool
     reconciled: bool
     plan: PlanResult | None
@@ -321,14 +320,12 @@ class LivePortfolio:
           触发调仓且有可执行订单时，调仓票作为**独立第二条**发送，避免被日报淹没。
         """
         asof = parse_date(asof_date)
-        synced = False
         if do_sync or (do_sync is None and self.data_fetch):
             self._sync_data(asof)
-            synced = True
 
         data = self._load_data(asof)
-        if asof not in set(data.calendar) and not force:
-            return CycleResult(self.portfolio_id, asof, synced, True, False, None, False)
+        if not force and asof not in data.calendar:
+            return CycleResult(self.portfolio_id, asof, skipped_non_trading=True, reconciled=False, plan=None, notified=False)
 
         reconciled = False
         if holdings_csv is not None:
@@ -352,7 +349,7 @@ class LivePortfolio:
             notified = bool(notifier(title, digest))
             if plan_result.has_target and plan_result.order_count > 0:
                 notifier(f"调仓提醒 {date_str(plan_result.plan_date)}", plan_result.text)
-        return CycleResult(self.portfolio_id, asof, synced, False, reconciled, plan_result, notified)
+        return CycleResult(self.portfolio_id, asof, skipped_non_trading=False, reconciled=reconciled, plan=plan_result, notified=notified)
 
     def backfill_missing_valuations(self, asof_date: str | date) -> list[str]:
         """按已登记流水和股息补齐漏跑日；完整核对后仅插入缺失估值。"""

@@ -32,7 +32,11 @@ class StrategyContext:
             if asset_id in self.bars and asset_id not in self.state.cooldown_pool
         ]
 
-
+    def rebalance_asset_ids(self) -> list[str]:
+        universe = self.params.get("universe")
+        if not universe:
+            return self.available_asset_ids()
+        return [asset_id for asset_id in universe if asset_id in self.assets and asset_id not in self.state.cooldown_pool]
 
 
 class Strategy:
@@ -144,8 +148,7 @@ class MonthlyEqualWeightStrategy(Strategy):
         context.runtime["rebalance_frequency"] = "monthly"
 
     def generate_theoretical_targets(self, context: StrategyContext) -> TargetPortfolio | None:
-        universe = context.params.get("universe") or context.available_asset_ids()
-        universe = [asset_id for asset_id in universe if asset_id in context.assets and asset_id not in context.state.cooldown_pool]
+        universe = context.rebalance_asset_ids()
         weight = 1.0 / len(universe) if universe else 0.0
         return TargetPortfolio({asset_id: weight for asset_id in universe})
 
@@ -158,6 +161,7 @@ class MonthlyEqualWeightStrategy(Strategy):
 
 
 class RiskParityStrategy(Strategy):
+    default_rebalance_frequency = "quarterly"
     name = "risk_parity"
     version = "0.1.0"
 
@@ -173,7 +177,7 @@ class RiskParityStrategy(Strategy):
 
     def initialize(self, context: StrategyContext) -> None:
         context.runtime["opened"] = context.params.get("init_mode", "calculate") == "manual"
-        context.runtime["rebalance_frequency"] = context.params.get("rebalance_frequency", "quarterly")
+        context.runtime["rebalance_frequency"] = context.params.get("rebalance_frequency", self.default_rebalance_frequency)
 
     def should_check_rebalance(self, context: StrategyContext) -> bool:
         if not bool(context.runtime.get("opened", False)):
@@ -181,18 +185,17 @@ class RiskParityStrategy(Strategy):
         return super().should_check_rebalance(context)
 
     def generate_theoretical_targets(self, context: StrategyContext) -> TargetPortfolio | None:
-        universe = context.params.get("universe") or context.available_asset_ids()
-        universe = [asset_id for asset_id in universe if asset_id in context.assets and asset_id not in context.state.cooldown_pool]
+        universe = context.rebalance_asset_ids()
         if not universe:
             return None
 
-        if not bool(context.runtime.get("opened", False)):
-            target = self._initial_target(context, universe)
-            if target is not None:
-                context.runtime["opened"] = True
-            return target
-
-        return self._inverse_vol_target(context, universe)
+        opening = not context.runtime.get("opened", False)
+        if opening and self._calendar_index(context) < int(context.params.get("init_calc_days", 30)):
+            return None
+        target = self._inverse_vol_target(context, universe)
+        if opening and target is not None:
+            context.runtime["opened"] = True
+        return target
 
     @staticmethod
     def _historical_returns(
@@ -217,21 +220,6 @@ class RiskParityStrategy(Strategy):
             return None
         returns = prices.pct_change().dropna().tail(window)
         return returns if len(returns) >= min_periods else None
-
-
-
-    def _initial_target(self, context: StrategyContext, universe: list[str]) -> TargetPortfolio | None:
-        init_mode = context.params.get("init_mode", "calculate")
-        if init_mode == "manual":
-            weights = context.params.get("initial_weights", [])
-            if len(weights) != len(universe):
-                raise ValueError("initial_weights length must match risk parity universe length.")
-            return TargetPortfolio({asset_id: float(weight) for asset_id, weight in zip(universe, weights)})
-
-        init_calc_days = int(context.params.get("init_calc_days", 30))
-        if self._calendar_index(context) < init_calc_days:
-            return None
-        return self._inverse_vol_target(context, universe)
 
     def _inverse_vol_target(self, context: StrategyContext, universe: list[str]) -> TargetPortfolio | None:
         
@@ -270,29 +258,24 @@ class RiskParityStrategy(Strategy):
         except Exception:
             Sigma = Sigma + 1e-6 * np.eye(N)
             
-        diag_var = np.diag(Sigma)
-        x = 1.0 / np.sqrt(np.maximum(diag_var, 1e-8))
-        
-        max_iter = 100
-        tol = 1e-6
-        for _ in range(max_iter):
-            x_old = x.copy()
-            for i in range(N):
-                b = np.dot(Sigma[i], x) - Sigma[i, i] * x[i]
-                a = Sigma[i, i]
-                if a <= 1e-8:
-                    a = 1e-8
-                
-                discriminant = b**2 + 4 * a
-                if discriminant < 0:
-                    discriminant = 0.0
-                x[i] = (-b + np.sqrt(discriminant)) / (2 * a)
-                
-            if np.max(np.abs(x - x_old)) < tol:
+        exposures = self._risk_budget_exposures(Sigma, np.ones(N))
+        return exposures / np.maximum(exposures.sum(), 1e-8)
+
+    @staticmethod
+    def _risk_budget_exposures(covariance: np.ndarray, budgets: np.ndarray) -> np.ndarray:
+        """Solve one quadratic per asset in each coordinate-descent sweep."""
+        diagonal = np.diag(covariance)
+        exposures = 1.0 / np.sqrt(np.maximum(diagonal, 1e-8))
+        for _ in range(100):
+            previous = exposures.copy()
+            for i, budget in enumerate(budgets):
+                cross = covariance[i] @ exposures - diagonal[i] * exposures[i]
+                variance = max(diagonal[i], 1e-8)
+                root = np.sqrt(cross**2 + 4 * variance * budget)
+                exposures[i] = (root - cross) / (2 * variance)
+            if np.max(np.abs(exposures - previous)) < 1e-6:
                 break
-                
-        w = x / np.maximum(x.sum(), 1e-8)
-        return w
+        return exposures
 
 
 class RiskParityEWMAStrategy(RiskParityStrategy):
@@ -689,7 +672,8 @@ class RiskParityCVaRDynamicBudgetStrategy(RiskParityLWCovStrategy):
         
         # 4. 用动态 CCD 求解风险平价权重
         try:
-            weights = self._solve_risk_parity_dynamic(Sigma, b_target)
+            exposures = self._risk_budget_exposures(Sigma, b_target)
+            weights = exposures / exposures.sum()
         except Exception:
             weights = b_target.copy()
             
@@ -712,30 +696,6 @@ class RiskParityCVaRDynamicBudgetStrategy(RiskParityLWCovStrategy):
                 weights = weights * scale_factor
 
         return TargetPortfolio({asset_id: float(weights[i]) for i, asset_id in enumerate(universe)})
-
-    def _solve_risk_parity_dynamic(self, Sigma: np.ndarray, b_target: np.ndarray) -> np.ndarray:
-        N = Sigma.shape[0]
-        diag_var = np.diag(Sigma)
-        
-        x = 1.0 / np.sqrt(np.maximum(diag_var, 1e-8))
-        
-        max_iter = 100
-        tol = 1e-6
-        for _ in range(max_iter):
-            x_old = x.copy()
-            for i in range(N):
-                b = np.dot(Sigma[i], x) - Sigma[i, i] * x[i]
-                a = Sigma[i, i]
-                if a <= 1e-8:
-                    a = 1e-8
-                x[i] = (-b + np.sqrt(b**2 + 4 * a * b_target[i])) / (2 * a)
-                
-            if np.max(np.abs(x - x_old)) < tol:
-                break
-                
-        weights = x / np.sum(x)
-        return weights
-
 
 
 class AdaptiveRiskDeviationVolatilityTriggeredStrategy(RiskParityLWCovStrategy):
@@ -762,11 +722,7 @@ class AdaptiveRiskDeviationVolatilityTriggeredStrategy(RiskParityLWCovStrategy):
     name = "adaptive_risk_deviation_volatility_triggered"
     version = "0.1.0"
 
-    def initialize(self, context: StrategyContext) -> None:
-        # 首日初始化建仓标记，默认由 init_mode 参数控制
-        context.runtime["opened"] = context.params.get("init_mode", "calculate") == "manual"
-        # 动态再平衡需要每日检测，因此默认 rebalance_frequency 设置为 daily
-        context.runtime["rebalance_frequency"] = context.params.get("rebalance_frequency", "daily")
+    default_rebalance_frequency = "daily"
 
     def _inverse_vol_target(self, context: StrategyContext, universe: list[str]) -> TargetPortfolio | None:
         # 调用基类 (RiskParityLWCovStrategy) 的求解器获得未经过波动率目标控制的原始风险平价权重
@@ -818,8 +774,7 @@ class AdaptiveRiskDeviationVolatilityTriggeredStrategy(RiskParityLWCovStrategy):
         if not has_position:
             return True
 
-        universe = context.params.get("universe") or context.available_asset_ids()
-        universe = [asset_id for asset_id in universe if asset_id in context.assets and asset_id not in context.state.cooldown_pool]
+        universe = context.rebalance_asset_ids()
         if not universe:
             return False
 
@@ -930,9 +885,10 @@ class ClusterRepresentativeDampedRiskParityStrategy(RiskParityLWCovStrategy):
     name = "cluster_representative_damped_risk_parity"
     version = "0.1.0"
 
+    default_rebalance_frequency = "daily"
+
     def initialize(self, context: StrategyContext) -> None:
-        context.runtime["opened"] = context.params.get("init_mode", "calculate") == "manual"
-        context.runtime["rebalance_frequency"] = context.params.get("rebalance_frequency", "daily")
+        super().initialize(context)
         context.runtime["selected_assets"] = []  # 记录上一期入选的资产列表
 
     def _inverse_vol_target(self, context: StrategyContext, universe: list[str]) -> TargetPortfolio | None:
@@ -1040,8 +996,7 @@ class ClusterRepresentativeDampedRiskParityStrategy(RiskParityLWCovStrategy):
         prices = {asset_id: bar.close for asset_id, bar in context.bars.items()}
         current_weights = context.state.weights(prices)
         
-        universe = context.params.get("universe") or context.available_asset_ids()
-        universe = [asset_id for asset_id in universe if asset_id in context.assets and asset_id not in context.state.cooldown_pool]
+        universe = context.rebalance_asset_ids()
 
         # 判断是否有资产发生了进出变化（轮动）
         last_selected = context.runtime.get("selected_assets", [])
@@ -1059,8 +1014,7 @@ class ClusterRepresentativeDampedRiskParityStrategy(RiskParityLWCovStrategy):
             prices = {asset_id: bar.close for asset_id, bar in context.bars.items()}
             current_weights = context.state.weights(prices)
             if current_weights:
-                universe = context.params.get("universe") or context.available_asset_ids()
-                universe = [asset_id for asset_id in universe if asset_id in context.assets and asset_id not in context.state.cooldown_pool]
+                universe = context.rebalance_asset_ids()
                 damped_weights = {}
                 for asset_id in universe:
                     w_curr = current_weights.get(asset_id, 0.0)

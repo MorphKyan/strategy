@@ -19,9 +19,7 @@ def safe_float(value: Any) -> float | None:
         number = float(value)
     except (TypeError, ValueError):
         return None
-    if math.isnan(number) or math.isinf(number):
-        return None
-    return number
+    return number if math.isfinite(number) else None
 
 
 def _annualized_growth(values: pd.Series) -> float | None:
@@ -56,16 +54,29 @@ def _filter_by_date(frame: pd.DataFrame, start_date: str | None = None, end_date
     return frame.loc[mask].copy()
 
 
+def _order_metrics(orders: pd.DataFrame, skipped_orders: pd.DataFrame) -> dict[str, Any]:
+    statuses = orders.get("status", pd.Series(dtype=str))
+    status_counts = statuses.fillna("").value_counts().to_dict()
+    rejected = orders.loc[statuses == "REJECTED"] if not statuses.empty else orders.iloc[:0]
+    rejection_reason_counts = rejected.get("reason", pd.Series(dtype=str)).fillna("unknown").value_counts().to_dict()
+    skipped_reason_counts = skipped_orders.get("reason", pd.Series(dtype=str)).fillna("unknown").value_counts().to_dict()
+    return {
+        "order_count": int(len(orders)),
+        "skipped_order_count": int(len(skipped_orders)),
+        "skipped_below_lot_or_cash_count": int(skipped_reason_counts.get("below_lot_or_cash", 0)),
+        "filled_order_count": int(status_counts.get("FILLED", 0)),
+        "rejected_order_count": int(status_counts.get("REJECTED", 0)),
+        "order_status_counts": {str(key): int(value) for key, value in status_counts.items()},
+        "rejection_reason_counts": {str(key): int(value) for key, value in rejection_reason_counts.items()},
+        "skipped_reason_counts": {str(key): int(value) for key, value in skipped_reason_counts.items()},
+    }
+
+
 def _empty_metrics(
     trades: pd.DataFrame,
     orders: pd.DataFrame,
     skipped_orders: pd.DataFrame,
 ) -> dict[str, Any]:
-    skipped_reason_counts = (
-        skipped_orders.get("reason", pd.Series(dtype=str)).fillna("unknown").value_counts().to_dict()
-        if not skipped_orders.empty
-        else {}
-    )
     return {
         "start_date": None,
         "end_date": None,
@@ -83,12 +94,7 @@ def _empty_metrics(
         "turnover_quantity_total": 0.0,
         "annualized_turnover_quantity": 0.0,
         "trade_count": int(len(trades)),
-        "order_count": int(len(orders)),
-        "skipped_order_count": int(len(skipped_orders)),
-        "skipped_below_lot_or_cash_count": int(skipped_reason_counts.get("below_lot_or_cash", 0)),
-        "filled_order_count": 0,
-        "rejected_order_count": 0,
-        "skipped_reason_counts": {str(key): int(value) for key, value in skipped_reason_counts.items()},
+        **_order_metrics(orders, skipped_orders),
         "pending_intent_count": 0,
         "max_pending_intent_count": 0,
         "average_cash_weight": None,
@@ -119,13 +125,13 @@ def compute_period_metrics(
 
     daily_returns = net_value.pct_change().dropna()
     days = len(net_value)
-    years = days / 252 if days else 0
-    total_return = net_value.iloc[-1] / net_value.iloc[0] - 1 if days and net_value.iloc[0] else None
+    years = days / 252
+    total_return = net_value.iloc[-1] / net_value.iloc[0] - 1 if net_value.iloc[0] else None
     annualized_return = _annualized_growth(net_value)
     annualized_volatility = daily_returns.std() * math.sqrt(252) if len(daily_returns) > 1 else 0.0
     rolling_peak = net_value.cummax()
     drawdown = net_value / rolling_peak - 1
-    max_drawdown = drawdown.min() if not drawdown.empty else 0.0
+    max_drawdown = drawdown.min()
     sharpe_ratio = None
     if annualized_return is not None:
         sharpe_ratio = annualized_return / annualized_volatility if annualized_volatility else 0.0
@@ -151,19 +157,8 @@ def compute_period_metrics(
         if average_total_value and average_total_value > 0
         else 0.0
     )
-    annualized_turnover_amount = turnover_amount_ratio / years if years else turnover_amount_ratio
-    annualized_turnover_quantity = (turnover_quantity_total / 2) / years if years else (turnover_quantity_total / 2)
-
-    status_counts = {}
-    rejection_reason_counts = {}
-    if not orders.empty:
-        status_counts = orders.get("status", pd.Series(dtype=str)).fillna("").value_counts().to_dict()
-        rejected = orders[orders["status"] == "REJECTED"] if "status" in orders.columns else pd.DataFrame()
-        if not rejected.empty:
-            rejection_reason_counts = rejected.get("reason", pd.Series(dtype=str)).fillna("unknown").value_counts().to_dict()
-    skipped_reason_counts = {}
-    if not skipped_orders.empty:
-        skipped_reason_counts = skipped_orders.get("reason", pd.Series(dtype=str)).fillna("unknown").value_counts().to_dict()
+    annualized_turnover_amount = turnover_amount_ratio / years
+    annualized_turnover_quantity = turnover_quantity_total / (2 * years)
 
     pending_series = pd.to_numeric(nav.get("pending_intent_count", pd.Series(dtype=float)), errors="coerce").fillna(0)
     average_cash_weight = None
@@ -198,7 +193,7 @@ def compute_period_metrics(
         fee_total = pd.to_numeric(trades["fee"], errors="coerce").fillna(0.0).sum()
         if average_total_value and average_total_value > 0:
             fee_drag_ratio = fee_total / average_total_value
-            annualized_fee_drag = fee_drag_ratio / years if years else fee_drag_ratio
+            annualized_fee_drag = fee_drag_ratio / years
 
     # 查找首个真正发生交易/持仓的日期（扣除预热阶段）
     first_active_date = None
@@ -255,14 +250,7 @@ def compute_period_metrics(
         "turnover_quantity_total": safe_float(turnover_quantity_total),
         "annualized_turnover_quantity": safe_float(annualized_turnover_quantity),
         "trade_count": int(len(trades)),
-        "order_count": int(len(orders)),
-        "skipped_order_count": int(len(skipped_orders)),
-        "skipped_below_lot_or_cash_count": int(skipped_reason_counts.get("below_lot_or_cash", 0)),
-        "filled_order_count": int(status_counts.get("FILLED", 0)),
-        "rejected_order_count": int(status_counts.get("REJECTED", 0)),
-        "order_status_counts": {str(key): int(value) for key, value in status_counts.items()},
-        "rejection_reason_counts": {str(key): int(value) for key, value in rejection_reason_counts.items()},
-        "skipped_reason_counts": {str(key): int(value) for key, value in skipped_reason_counts.items()},
+        **_order_metrics(orders, skipped_orders),
         "pending_intent_count": int(pending_series.iloc[-1]) if len(pending_series) else 0,
         "max_pending_intent_count": int(pending_series.max()) if len(pending_series) else 0,
         "average_cash_weight": average_cash_weight,
