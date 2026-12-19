@@ -164,7 +164,12 @@ def record_confirmed(portfolio, uid, trade, expected, result_revision):
                                     sort_keys=True, separators=(",", ":")).encode())
 
     def build(base):
-        files, _ = stage_trade(portfolio, trade, base)
+        # Only this private rebuild is before a durable intent. Never convert
+        # errors opening, committing or recovering the journal into rejections.
+        try:
+            files, _ = stage_trade(portfolio, trade, base)
+        except (FileNotFoundError, RuntimeError) as exc:
+            raise AccountConflict(f"预演未能完成，未入账：{exc}") from exc
         if revision(files) != result_revision:
             raise AccountConflict("行情、配置或核算结果与预览不符")
         return files

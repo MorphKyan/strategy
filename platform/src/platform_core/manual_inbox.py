@@ -80,7 +80,7 @@ def drain(p):
                 with closing(sqlite3.connect((p.portfolio_dir / JOURNAL).resolve().as_uri()+"?mode=ro", uri=True)) as receipts:
                     if receipts.execute("SELECT 1 FROM receipts WHERE id=?", (r["id"],)).fetchone():
                         raise
-                status, reason = "rejected", str(exc)
+                status, reason = "rejected", f"{exc}；请核对后重新预览"
             else:
                 status, reason = "applied", ""
             with database() as db:

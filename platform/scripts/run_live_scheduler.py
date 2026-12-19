@@ -202,8 +202,12 @@ def main() -> int:
                     break
             if stop_event.is_set():
                 break
-            if datetime.now(BEIJING_TZ).date() != target.date():
-                continue
+            ready = datetime.now(BEIJING_TZ)
+            if ready.date() != target.date():
+                # Never send yesterday's advice. If recovery also spanned
+                # today's weekday trigger, run today's ordinary cycle once.
+                if ready.weekday() >= 5 or (ready.hour, ready.minute) < (hour, minute):
+                    continue
         elif stop_event.wait(wait_seconds):
             break
         cmd = build_cycle_command(
