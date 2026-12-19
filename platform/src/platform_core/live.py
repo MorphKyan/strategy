@@ -35,6 +35,7 @@ logger = logging.getLogger(__name__)
 
 from src.platform_core.data import LocalCsvBarData
 from src.platform_core.data_store import MarketDataStore, assets_from_config, write_csv_stable
+from src.platform_core.live_publication import serialized
 from src.platform_core.live_dividends import apply_dividends, expected_income
 from src.platform_core.execution import ExecutionConfig, ExecutionEngine
 from src.platform_core.models import (
@@ -127,6 +128,7 @@ class LivePortfolio:
 
     # ---------------------------------------------------------------- reconcile
 
+    @serialized
     def reconcile(
         self,
         holdings_csv: str | Path,
@@ -197,6 +199,7 @@ class LivePortfolio:
 
     # ---------------------------------------------------------------- plan
 
+    @serialized
     def plan(self, asof_date: str | date) -> PlanResult:
         """自动结转到期股息后生成明日下单票；撮合只发生在状态副本上。"""
         state = self._load_state()
@@ -289,6 +292,7 @@ class LivePortfolio:
 
     # ---------------------------------------------------------------- cycle
 
+    @serialized
     def cycle(
         self,
         asof_date: str | date,
@@ -343,6 +347,7 @@ class LivePortfolio:
                 notifier(f"调仓提醒 {date_str(plan_result.plan_date)}", plan_result.text)
         return CycleResult(self.portfolio_id, asof, skipped_non_trading=False, reconciled=reconciled, plan=plan_result, notified=notified)
 
+    @serialized
     def backfill_missing_valuations(self, asof_date: str | date) -> list[str]:
         """按已登记流水和股息补齐漏跑日；完整核对后仅插入缺失估值。"""
         rows = self._read_real_nav_rows()
@@ -369,6 +374,7 @@ class LivePortfolio:
         logger.info("已自动回补历史估值：%s（按已登记流水及股息）", ", ".join(missing))
         return missing
 
+    @serialized
     def mark_to_market(self, asof_date: str | date) -> dict[str, Any]:
         """按 asof 日收盘对真实持仓估值，写入 real_nav.csv 并返回摘要。
 
@@ -803,6 +809,7 @@ class LivePortfolio:
         write_csv_stable(self.real_nav_path, pd.DataFrame(rows))
         return rows
 
+    @serialized
     def amend_flow(self, asof_date: str | date, external_flow: float) -> dict[str, Any]:
         """补报/修正历史某日的申赎金额（忘了 --external-flow 的回档通道）。
 

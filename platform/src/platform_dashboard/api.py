@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import math
 from collections import Counter
+from contextlib import ExitStack
+from functools import wraps
 from typing import Annotated, Literal
 
 import pandas as pd
@@ -16,6 +18,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import FiniteFloat
 
+from src.platform_core.live_publication import AccountConflict, read_view
 from src.platform_core.metrics import safe_float
 from src.platform_core.runtime_config import PLATFORM_ROOT
 from src.platform_core.slippage import REQUIRED_SLIPPAGE_SCENARIOS
@@ -83,7 +86,30 @@ def run_choice(run):
             "scenario": artifacts.infer_slippage_scenario(run.run_id, run.metrics)}
 
 
+def consistent_live_views(fn):
+    # discover_portfolios scans the live directories even for some sim views.
+    # Acquire in stable order; never publish a response if membership changed.
+    @wraps(fn)
+    def guarded(*args, **kwargs):
+        root = ROOT / "results" / "live_portfolios"
+        def folders():
+            return sorted(p for p in root.iterdir() if p.is_dir()) if root.is_dir() else []
+        try:
+            with ExitStack() as stack:
+                paths = folders()
+                for path in paths:
+                    stack.enter_context(read_view(path))
+                result = fn(*args, **kwargs)
+                if paths != folders():
+                    raise AccountConflict("账户目录已变更，请重试")
+                return result
+        except AccountConflict as exc:
+            raise HTTPException(503, str(exc)) from exc
+    return guarded
+
+
 @app.get("/api/overview")
+@consistent_live_views
 def overview(include_temporary: bool = False):
     strategies = Counter(config.strategy_name for config in artifacts.discover_configs(ROOT))
     official = artifacts.discover_runs(ROOT)
@@ -107,6 +133,7 @@ def overview(include_temporary: bool = False):
 
 
 @app.get("/api/portfolios")
+@consistent_live_views
 def portfolio_choices(summary: bool = False):
     if summary:
         return portfolio_rows()
@@ -114,6 +141,7 @@ def portfolio_choices(summary: bool = False):
 
 
 @app.get("/api/portfolio")
+@consistent_live_views
 def portfolio_detail(kind: Kind, id: Annotated[str, Query(min_length=1)]):
     record = get_portfolio(kind, id)
     nav = artifacts.read_portfolio_nav(record.path, kind, state=record.state)
@@ -178,6 +206,7 @@ def portfolio_detail(kind: Kind, id: Annotated[str, Query(min_length=1)]):
 
 
 @app.get("/api/portfolio/activity")
+@consistent_live_views
 def portfolio_activity(kind: Kind, id: str):
     record = get_portfolio(kind, id)
     if kind == "live":
@@ -196,6 +225,7 @@ def portfolio_activity(kind: Kind, id: str):
 
 
 @app.get("/api/portfolio/analysis")
+@consistent_live_views
 def portfolio_analysis(
     kind: Kind, id: str, section: Literal["performance", "returns"], period: Period = "全部",
     mode: Mode = "nav", log: bool = False, benchmark_run: str = "", benchmark_kind: Kind | None = None,

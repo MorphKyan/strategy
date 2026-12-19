@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 from src.platform_core.data import LocalCsvBarData
 from src.platform_core.data_store import assets_from_config
+from src.platform_core.live_publication import read_view
 from src.platform_core.metrics import _annualized_growth
 from src.platform_core.notify import markdown_to_html
 from src.platform_core.runtime_config import market_data_dir
@@ -21,6 +22,11 @@ SHORT_NAMES = {"510300": "沪深300", "563020": "红利低波", "518880": "黄�
 
 def load_daily_history(config: dict, portfolio_dir: Path, asof: str, *, fill_missing: bool = False):
     """核对真实证券、现金及应收，禁止用目标持仓或残差补造归因。"""
+    with read_view(portfolio_dir):
+        return _daily_history(config, portfolio_dir, asof, fill_missing=fill_missing)
+
+
+def _daily_history(config, portfolio_dir, asof, *, fill_missing):
     nav = pd.read_csv(portfolio_dir / "real_nav.csv", parse_dates=["date"]).set_index("date").sort_index()
     nav = nav.loc[:asof]
     if nav.empty or not nav.index.is_unique or nav.index[-1] != pd.Timestamp(asof):

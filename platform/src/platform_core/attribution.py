@@ -30,6 +30,9 @@ from typing import Any
 from src.platform_core.models import date_str, parse_date
 from src.platform_core.storage import committed_sim_run_files
 
+from src.platform_core.live_publication import read_view
+
+
 MIN_OBSERVATIONS = 5  # 少于 5 个共同收益观测视为样本不足
 
 
@@ -42,7 +45,7 @@ def load_real_nav(live_dir: str | Path) -> list[dict[str, Any]]:
     path = Path(live_dir) / "real_nav.csv"
     if not path.exists():
         raise FileNotFoundError(f"真实净值文件不存在: {path}")
-    with path.open("r", encoding="utf-8-sig", newline="") as handle:
+    with read_view(path.parent), path.open("r", encoding="utf-8-sig", newline="") as handle:
         rows = [
             {
                 "date": row["date"],
