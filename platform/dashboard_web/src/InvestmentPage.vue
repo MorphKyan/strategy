@@ -13,7 +13,7 @@ type Entry = {
 }
 type Account = { cash: string, positions: Record<string, string>, history: Entry[] }
 type Status = { configured: boolean, writable: boolean }
-type Preview = { entry: Entry, ticket: string }
+type Preview = { before?:Entry, replay_cash?: string, entry: Entry, ticket: string }
 
 const refresh = inject('refresh', ref(0))
 const { data: portfolios, error: strategyError } = useResource<Portfolio[]>(() => endpoint('/api/portfolios'))
@@ -37,6 +37,17 @@ const today = () => new Intl.DateTimeFormat('sv-SE', {
   year: 'numeric', month: '2-digit', day: '2-digit', timeZone: 'Asia/Shanghai',
 }).format(new Date())
 const form = ref({ day: today(), kind: 'deposit' as Kind, symbol: '', qty: '', price: '', fee: '0', amount: '' })
+const editing = ref('')
+function edit(row:Entry) {
+  clearPreview()
+  editing.value = row.id || ''
+  form.value = {day:row.day, kind:row.kind, symbol:row.symbol || '', qty:row.qty || '', price:row.price || '', fee:row.fee || '0', amount:row.amount || ''}
+}
+function cancelEdit() {
+  clearPreview()
+  editing.value = ''
+  form.value = {day:today(), kind:'deposit', symbol:'', qty:'', price:'', fee:'0', amount:''}
+}
 const trade = computed(() => form.value.kind === 'buy' || form.value.kind === 'sell')
 const position = computed(() => trade.value || form.value.kind === 'opening_position')
 
@@ -86,6 +97,7 @@ async function unlock() {
 function lock() {
   if (busy.value) return
   clearPreview()
+  cancelEdit()
   token.value = ''; credential.value = ''; account.value = undefined
   error.value = ''; success.value = ''
 }
@@ -97,7 +109,7 @@ async function prepare() {
   const { day, kind, symbol, qty, price, fee, amount } = form.value
   try {
     const result = await api<Preview>('preview', token.value, {
-      day, kind,
+      day, kind, ...(editing.value ? {edit_id:editing.value} : {}),
       ...(position.value ? { symbol: symbol.trim().toUpperCase(), qty } : { amount }),
       ...(trade.value ? { price, fee: fee || '0' } : {}),
     })
@@ -112,9 +124,11 @@ async function confirm() {
   try {
     const result = await api<{ id: string }>('confirm', token.value, { ticket })
     clearPreview()
+    const edited = editing.value
+    editing.value = ''
     const kind = form.value.kind
     form.value = { day: today(), kind, symbol: '', qty: '', price: '', fee: '0', amount: '' }
-    success.value = '已记账。流水编号：' + result.id
+    success.value = edited ? '已更正流水 ' + edited + '。修订编号：' + result.id : '已记账。流水编号：' + result.id
     try { account.value = await api<Account>('account', token.value) }
     catch { error.value = '记录已保存，但余额和流水未更新。请刷新数据后核对，不要重新录入。' }
   } catch (e) {
@@ -177,7 +191,8 @@ void loadStatus()
           <li v-for="(qty, symbol) in account.positions" :key="symbol">{{ symbol }} · {{ qty }} 份</li>
         </ul>
         <template v-if="status?.writable">
-          <h3>记录已发生的事项</h3>
+          <h3>{{ editing ? '编辑历史流水' : '记录已发生的事项' }}</h3>
+          <p v-if="editing">正在修改 {{ editing }}。后续流水不删除。 <Button :disabled="busy || confirmUncertain" @click="cancelEdit">取消编辑</Button></p>
           <form @submit.prevent="prepare">
             <fieldset class="ledger-form" :disabled="busy || confirmUncertain">
               <label class="field"><span>类型</span>
@@ -197,7 +212,7 @@ void loadStatus()
             </fieldset>
           </form>
           <div v-if="preview" class="ledger-section preview" role="region" aria-label="记账预览">
-            <h3>核对后确认</h3>
+            <h3>核对后确认</h3><p v-if="preview.before">原记录：{{ preview.before.day }} · {{ labels[preview.before.kind] }} {{ preview.before.symbol }} {{ preview.before.qty }}，现金变动 {{ preview.before.cash_delta }} 元。</p><p v-if="editing">重算后当前现金：{{ preview.replay_cash }} 元</p>
             <p>
               {{ preview.entry.day }} · {{ labels[preview.entry.kind] }}
               <template v-if="preview.entry.symbol"> · {{ preview.entry.symbol }}</template>
@@ -218,7 +233,7 @@ void loadStatus()
             <tbody><tr v-for="item in account.history" :key="item.id">
               <td>{{ item.day }}</td><td>{{ labels[item.kind] }}</td><td>{{ item.symbol || '—' }}</td>
               <td>{{ item.symbol ? item.qty_delta : '—' }}</td><td>{{ item.price || '—' }}</td><td>{{ item.fee || '—' }}</td>
-              <td>{{ item.cash_delta }}</td><td>{{ item.id }}</td>
+              <td>{{ item.cash_delta }}</td><td>{{ item.id }} <Button v-if="status?.writable" :disabled="busy || confirmUncertain" @click="edit(item)">编辑</Button></td>
             </tr></tbody>
           </table>
         </div>

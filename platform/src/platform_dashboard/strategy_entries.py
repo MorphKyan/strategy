@@ -32,7 +32,8 @@ def authorize(request, post=False):
 class Draft(BaseModel):
     model_config = ConfigDict(extra="forbid")
     day: str = Field(max_length=10)
-    event: Literal["BUY", "SELL"]
+    edit_id: str | None = Field(default=None, pattern=r"^[0-9]{1,12}:[0-9a-f]{64}$")
+    event: Literal["BUY", "SELL", "INTERNAL_TRANSFER_IN"]
     code: str = Field(min_length=1, max_length=32)
     quantity: str = Field(max_length=12)
     price: str = Field(max_length=20)
@@ -54,6 +55,19 @@ def requests(request: Request):
     authorize(request)
     pid = os.environ["LIVE_PORTFOLIO"]
     return {"portfolio": pid, "requests": inbox.recent(pid)}
+
+
+@router.get("/trades")
+def trades(request: Request):
+    authorize(request)
+    from src.platform_core.live_publication import read_view
+    from src.platform_core.live_trade_edit import editable
+    p = inbox.account()
+    try:
+        with read_view(p.portfolio_dir):
+            return {"trades": editable((p.portfolio_dir / "execution_ledger.csv").read_bytes())}
+    except (AccountConflict, FileNotFoundError) as exc:
+        raise HTTPException(409, "无法取得一致的成交流水：" + str(exc)) from exc
 
 
 @router.post("/preview")

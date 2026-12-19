@@ -27,6 +27,7 @@ class Trade:
     quantity: str
     price: str
     fee: str
+    edit_id: str | None = None
 
 
 def _number(value, digits, zero=False):
@@ -57,15 +58,20 @@ def stage_trade(portfolio, trade, base):
     day = date.fromisoformat(trade.day)
     if day.isoformat() != trade.day or day > datetime.now(ZoneInfo("Asia/Shanghai")).date():
         raise ValueError("需要明确的非未来成交日期")
-    if trade.event not in ("BUY", "SELL") or trade.code not in portfolio.code_to_asset_id:
+    allowed = ("BUY", "SELL", "INTERNAL_TRANSFER_IN") if trade.edit_id else ("BUY", "SELL")
+    if trade.event not in allowed or trade.code not in portfolio.code_to_asset_id:
         raise ValueError("不支持的成交类型或资产")
     qty, price, fee = _number(trade.quantity, 0), _number(trade.price, 6), _number(trade.fee, 2, True)
     gross = (qty * price).quantize(CENT, rounding=ROUND_HALF_UP)
     if not 0 < gross < 10**12:
         raise ValueError("成交总额超出范围")
-    delta = (-gross if trade.event == "BUY" else gross) - fee
+    delta = (gross if trade.event == "SELL" else -gross) - fee
     if trade.event == "SELL" and delta < 0:
         raise ValueError("卖出费用大于成交总额")
+
+    if trade.edit_id is not None:
+        from .live_trade_edit import stage_edit
+        return stage_edit(portfolio, trade, base, (gross,delta))
 
     with TemporaryDirectory() as tmp:
         stage = LivePortfolio("staged-account", portfolio.config, output_root=Path(tmp))
@@ -160,7 +166,7 @@ def record_confirmed(portfolio, uid, trade, expected, result_revision):
     """Worker only; replays use the original durable receipt."""
     if not re.fullmatch(r"[0-9a-f]{32}", uid):
         raise ValueError("请求编号无效")
-    fingerprint = digest(json.dumps([portfolio.portfolio_id, asdict(trade), expected, result_revision],
+    fingerprint = digest(json.dumps([portfolio.portfolio_id, {k:v for k,v in asdict(trade).items() if v is not None}, expected, result_revision],
                                     sort_keys=True, separators=(",", ":")).encode())
 
     def build(base):

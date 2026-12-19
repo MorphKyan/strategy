@@ -27,6 +27,7 @@ CENT = Decimal('.01')
 
 class Draft(BaseModel):
     model_config = ConfigDict(extra='forbid')
+    edit_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     kind: str = Field(max_length=20)
     day: str = Field(max_length=10)
     symbol: str = Field(default='', max_length=16)
@@ -85,7 +86,7 @@ def entry_for(draft):
         raise HTTPException(422, '记账日须为有效的非未来日期') from None
     groups = {'buy': {'symbol','qty','price','fee'}, 'sell': {'symbol','qty','price','fee'},
               'opening_position': {'symbol','qty'}, 'deposit': {'amount'}, 'withdraw': {'amount'}}
-    fields = draft.model_dump(exclude={'kind','day'})
+    fields = draft.model_dump(exclude={'kind','day','edit_id'})
     if draft.kind not in groups or any(v for k,v in fields.items() if k not in groups[draft.kind]):
         raise HTTPException(422, '不支持此操作或存在不适用字段')
     qty = cash = Decimal(0)
@@ -104,7 +105,7 @@ def entry_for(draft):
                 cash = -gross-fee
             else:
                 cash, qty = gross-fee, -qty
-    return {**draft.model_dump(), 'cash_delta': format(cash,'.2f'), 'qty_delta': format(qty,'f')}
+    return {**draft.model_dump(exclude_none=True), 'cash_delta': format(cash,'.2f'), 'qty_delta': format(qty,'f')}
 
 
 def read_rows(db):
@@ -145,10 +146,40 @@ def validate(entry, rows):
         raise HTTPException(409, '现金或持仓不足')
 
 
+def effective(journal):
+    # Revisions replace their original slot, including the same-day tie breaker.
+    slots = {}
+    for row in journal:
+        original = row.get('edit_id') or row['id']
+        if row.get('edit_id') and original not in slots:
+            raise HTTPException(409, '原流水不存在，请刷新账本')
+        slots[original] = {**row, 'id': original}
+    return sorted(slots.values(), key=lambda row: row['day'])
+
+
+def check_entry(entry, journal):
+    if not entry.get('edit_id'):
+        validate(entry, effective(journal))
+        return
+    cash = Decimal(0)
+    positions = {}
+    for row in effective([*journal, {**entry, 'id': ''}]):
+        symbol = row['symbol']
+        if row['kind'] == 'opening_position' and symbol in positions:
+            raise HTTPException(409, f"{row['day']}：{symbol} 已有流水，不能重复登记期初持仓")
+        cash += Decimal(row['cash_delta'])
+        if symbol:
+            positions[symbol] = positions.get(symbol, Decimal(0)) + Decimal(row['qty_delta'])
+        if cash < 0 or positions.get(symbol, 0) < 0:
+            reason = '现金不足' if cash < 0 else f'{symbol} 持仓不足'
+            raise HTTPException(409, f"{row['day']}：{reason}，未修改账本")
+    return format(cash, '.2f')
+
+
 @router.get('/account')
 def account(request: Request, response: Response):
     path, _ = access(request)
-    rows = current(path)
+    rows = effective(current(path))
     cash, positions = balances(rows)
     response.headers['Cache-Control'] = 'no-store'
     return {'cash': format(cash,'.2f'), 'positions': {k:format(v,'f') for k,v in positions.items() if v}, 'history': rows[::-1]}
@@ -162,10 +193,11 @@ def signature(token, path, raw):
 def preview(draft: Draft, request: Request, response: Response):
     path, token = access(request, True)
     rows, entry = current(path), entry_for(draft)
-    validate(entry, rows)
+    replay_cash = check_entry(entry, rows)
     raw = json.dumps([secrets.token_hex(16), int(time.time())+600, rows[-1]['id'] if rows else '', entry], separators=(',', ':')).encode()
     response.headers['Cache-Control'] = 'no-store'
-    return {'entry':entry, 'ticket':base64.urlsafe_b64encode(raw).decode()+'.'+signature(token,path,raw)}
+    before = next((r for r in effective(rows) if r['id']==entry.get('edit_id')),None)
+    return {'entry':entry, 'before':before, 'replay_cash':replay_cash, 'ticket':base64.urlsafe_b64encode(raw).decode()+'.'+signature(token,path,raw)}
 
 
 @router.post('/confirm')
@@ -194,6 +226,6 @@ def confirm(body: Confirmation, request: Request, response: Response):
             return {'id': uid}
         if expires < time.time() or revision != (rows[-1]['id'] if rows else ''):
             raise HTTPException(409, '预览已过期或账本已变更，请重新预览')
-        validate(entry,rows)
+        check_entry(entry,rows)
         db.execute('INSERT INTO journal(id,created,entry) VALUES(?,?,?)',(uid,datetime.now(timezone.utc).isoformat(),json.dumps(entry)))
     return {'id':uid}
