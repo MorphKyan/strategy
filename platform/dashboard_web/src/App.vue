@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {
   ArrowDownUp, BriefcaseBusiness, ChartCandlestick, ChartNoAxesCombined, LayoutDashboard, LineChart,
-  PanelLeftClose, PanelLeftOpen, RefreshCw, Settings2, X,
+  PanelLeftClose, PanelLeftOpen, RefreshCw, Settings2, Wallet, X,
 } from '@lucide/vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import { RouterLink, RouterView, useRoute } from 'vue-router'
@@ -40,7 +40,7 @@ async function closeNav(restore = true) {
 watch(() => route.fullPath, () => { void closeNav(false) })
 
 const navigation = [
-  [{ name: 'overview', label: '概览', icon: LayoutDashboard }],
+  [{ name: 'investment', label: '个人投资', icon: Wallet }, { name: 'overview', label: '概览', icon: LayoutDashboard }],
   [
     { name: 'portfolios', label: '组合总览', icon: BriefcaseBusiness },
     { name: 'portfolio', label: '组合详情', icon: LineChart },
@@ -63,7 +63,7 @@ watch(active, item => {
     <button v-if="mobileOpen" class="menu-backdrop" tabindex="-1" aria-label="关闭导航" @click="closeNav()" />
     <aside id="workspace-navigation" ref="rail" class="rail">
       <div class="rail-top">
-        <RouterLink class="brand" :to="{ name: 'overview' }" aria-label="Platform 首页" @click="closeNav()">
+        <RouterLink class="brand" :to="{ name: 'investment' }" aria-label="Platform 首页" @click="closeNav()">
           <span class="brand-mark" aria-hidden="true"><ChartNoAxesCombined :size="18" :stroke-width="2" /></span>
           <span class="brand-label">Platform</span>
         </RouterLink>

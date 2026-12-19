@@ -20,10 +20,11 @@ from src.platform_core.metrics import safe_float
 from src.platform_core.runtime_config import PLATFORM_ROOT
 from src.platform_core.slippage import REQUIRED_SLIPPAGE_SCENARIOS
 
-from . import analytics, artifacts
+from . import analytics, artifacts, investment
 from .charts import DOWN, UP, chart, compare_charts, decomposition, line, performance
 
 app = FastAPI(title="Platform 策略看板")
+app.include_router(investment.router)
 app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=4)
 ROOT = PLATFORM_ROOT
 DIST = ROOT / "dashboard_web" / "dist"
@@ -421,6 +422,7 @@ def market_basket(
 
 
 @app.get("/", include_in_schema=False)
+@app.get("/overview", include_in_schema=False)
 @app.get("/portfolios", include_in_schema=False)
 @app.get("/portfolio", include_in_schema=False)
 @app.get("/market", include_in_schema=False)

@@ -7,7 +7,8 @@ import './style.css'
 const router = createRouter({
   history: createWebHistory(),
   routes: [
-    { path: '/', name: 'overview', component: OverviewPage },
+    { path: '/', name: 'investment', component: () => import('./InvestmentPage.vue') },
+    { path: '/overview', name: 'overview', component: OverviewPage },
     { path: '/portfolios', name: 'portfolios', component: () => import('./PortfoliosPage.vue') },
     { path: '/portfolio', name: 'portfolio', component: () => import('./PortfolioPage.vue') },
     { path: '/market', name: 'market', component: () => import('./MarketPage.vue') },
