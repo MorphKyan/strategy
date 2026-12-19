@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 
 from src.platform_core.live import LivePortfolio
 from src.platform_core.live_email import load_daily_history
-from src.platform_core.live_publication import AccountConflict, FILES, digest, image, publish, revision, snapshot
+from src.platform_core.live_publication import AccountConflict, FILES, digest, image, publish, read_view, revision
 
 CENT = Decimal("0.01")
 
@@ -36,6 +36,17 @@ def _number(value, digits, zero=False):
     if not zero and not n:
         raise ValueError("数量和单价必须为正数")
     return n
+
+
+def _has_ticket_artifact(portfolio, day):
+    # Even a partial pair is evidence. No need to open or trust its contents.
+    for suffix in (".txt", ".csv"):
+        try:
+            (portfolio.tickets_dir / f"ticket_{day}{suffix}").lstat()
+        except FileNotFoundError:
+            continue
+        return True
+    return False
 
 
 def stage_trade(portfolio, trade, base):
@@ -73,7 +84,8 @@ def stage_trade(portfolio, trade, base):
                 or max(state.live_accounting.get("holdings", {}), default="") > trade.day
                 or state.live_accounting.get("cash_asof", "") > trade.day):
             raise AccountConflict("不支持回填历史、未对齐估值或重算期初")
-        if state.strategy_state.get("_live_strategy_runtime", {}).get("plan_date") == trade.day:
+        if (state.strategy_state.get("_live_strategy_runtime", {}).get("plan_date") == trade.day
+                or _has_ticket_artifact(portfolio, trade.day)):
             state.live_accounting["manual_frozen_plan"] = trade.day
         if any(event.get("record_date") == trade.day
                for event in state.live_accounting.get("dividends", {}).values()):
@@ -139,8 +151,8 @@ def stage_trade(portfolio, trade, base):
 
 
 def preview(portfolio, trade):
-    base = snapshot(portfolio.portfolio_dir)
-    files, summary = stage_trade(portfolio, trade, base)
+    with read_view(portfolio.portfolio_dir):
+        files, summary = stage_trade(portfolio, trade, image(portfolio.portfolio_dir))
     return dict(**summary, result_revision=revision(files))
 
 

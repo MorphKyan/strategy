@@ -153,6 +153,40 @@ def test_rejects_prepared_price_revision_and_issued_plan(account):
         preview(p, BUY)
 
 
+@pytest.mark.parametrize(("suffix", "runtime"), [
+    ("txt", {}), ("csv", {"_live_strategy_runtime": {"plan_date": "2024-01-29"}}),
+])
+def test_legacy_ticket_freezes_same_day_retry(account, monkeypatch, suffix, runtime):
+    from src.platform_core.storage import write_json
+    p = account
+    state = p._load_state()
+    state.strategy_state.update(runtime)
+    write_json(p.state_path, state.to_dict())
+    p.tickets_dir.mkdir()
+    old = p.tickets_dir / f"ticket_{BUY.day}.{suffix}"
+    old.write_bytes(b"legacy advice\n")
+    assert apply(p, BUY, preview(p, BUY))
+    assert p._load_state().cash == 8982.50
+    with monkeypatch.context() as m:
+        m.setattr(p, "plan", lambda *a: pytest.fail("same-day strategy rerun"))
+        retry = p.cycle(BUY.day, do_sync=False, notifier=lambda *a: pytest.fail("duplicate notification"))
+    assert retry.preserved_plan and not retry.notified
+    assert list(p.tickets_dir.iterdir()) == [old] and old.read_bytes() == b"legacy advice\n"
+    with pytest.raises(ValueError, match="冻结"):
+        p.plan(BUY.day)
+
+
+def test_ticket_appearing_after_preview_requires_new_approval(account):
+    p = account
+    approved = preview(p, BUY)
+    before = txn.image(p.portfolio_dir)
+    p.tickets_dir.mkdir()
+    (p.tickets_dir / f"ticket_{BUY.day}.txt").touch()
+    with pytest.raises(txn.AccountConflict, match="核算结果"):
+        apply(p, BUY, approved)
+    assert txn.image(p.portfolio_dir) == before
+
+
 def test_dashboard_cannot_read_mixed_publication(tmp_path, monkeypatch):
     from src.platform_dashboard import api
     # Test the reader used by the overview/list endpoints on the actual layout.
