@@ -149,7 +149,7 @@ def test_rejects_prepared_price_revision_and_issued_plan(account):
         apply(p, BUY, approved)
     assert txn.image(p.portfolio_dir) == before
     p.plan(BUY.day)
-    with pytest.raises(txn.AccountConflict, match="已出票"):
+    with pytest.raises(txn.AccountConflict, match="未对齐估值"):
         preview(p, BUY)
 
 

@@ -13,6 +13,7 @@ services:
       - "192.168.1.200:8501:8501"
     volumes:
       - ./runtime-data:/app/platform/data:ro
+      - manual-inbox:/app/manual-inbox
       - ./runtime-results:/app/platform/results:ro
     restart: unless-stopped
     init: true
@@ -42,6 +43,7 @@ services:
     command: ["python", "-u", "scripts/run_live_scheduler.py"]
     volumes:
       - ./runtime-data:/app/platform/data
+      - manual-inbox:/app/manual-inbox
       - ./runtime-results:/app/platform/results
     restart: unless-stopped
     init: true
@@ -55,3 +57,6 @@ services:
       options:
         max-size: "5m"
         max-file: "2"
+
+volumes:
+  manual-inbox:

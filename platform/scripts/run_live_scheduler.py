@@ -150,7 +150,18 @@ def main() -> int:
     signal.signal(signal.SIGTERM, _handle_signal)
     signal.signal(signal.SIGINT, _handle_signal)
 
+    manual = os.getenv("TM_STRATEGY_WRITE") == "1"
+    if manual:
+        sys.path.insert(0, str(ROOT))
+        from src.platform_core.manual_inbox import account, drain
+        os.chdir(ROOT)
+
+    def process_entries():
+        if manual:
+            drain(account(args.config, args.portfolio))
+
     if args.run_once:
+        process_entries()
         cmd = build_cycle_command(
             args.config,
             args.portfolio,
@@ -176,7 +187,24 @@ def main() -> int:
         target = next_run_datetime(now, hour, minute)
         wait_seconds = max(0.0, (target - now).total_seconds())
         print(f"下次运行时间: {target.strftime('%Y-%m-%d %H:%M:%S %Z')}（约 {wait_seconds / 3600:.2f} 小时后）", flush=True)
-        if stop_event.wait(wait_seconds):
+        if manual:
+            # Same worker thread as the scheduled subprocess; never launch a cycle for a receipt.
+            while not stop_event.is_set():
+                try:
+                    process_entries()
+                except Exception as exc:
+                    print(f"手工成交暂未处理，暂停出票并重试：{type(exc).__name__}: {exc}", flush=True)
+                    if stop_event.wait(15):
+                        break
+                    continue
+                remaining = (target - datetime.now(BEIJING_TZ)).total_seconds()
+                if remaining <= 0 or stop_event.wait(min(remaining, 15)):
+                    break
+            if stop_event.is_set():
+                break
+            if datetime.now(BEIJING_TZ).date() != target.date():
+                continue
+        elif stop_event.wait(wait_seconds):
             break
         cmd = build_cycle_command(
             args.config,

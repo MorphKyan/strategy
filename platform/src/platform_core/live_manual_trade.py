@@ -1,4 +1,4 @@
-"""合成/离线验证用的手工成交预演；无 HTTP、CLI、调度或券商入口。"""
+"""真实成交的确定性预演与记账，不调用出票、通知或券商接口。"""
 from __future__ import annotations
 
 import csv
@@ -41,8 +41,7 @@ def _number(value, digits, zero=False):
 def stage_trade(portfolio, trade, base):
     """Use a private copy, never a real account; revision binds all three originals.
 
-    Only a confirmed buy/sell on an aligned, valued market day, with no existing
-    same-day plan, is eligible. Never rebuild or invalidate an issued ticket.
+    Only a confirmed buy/sell on an aligned, valued market day, with no later account events, is eligible. Never rebuild or invalidate an issued ticket.
     """
     day = date.fromisoformat(trade.day)
     if day.isoformat() != trade.day or day > datetime.now(ZoneInfo("Asia/Shanghai")).date():
@@ -71,8 +70,11 @@ def stage_trade(portfolio, trade, base):
         last = max(row["date"] for row in rows)
         if (trade.day < last or trade.day <= min(row["date"] for row in rows)
                 or stage._latest_account_date(state, rows) != last
-                or state.strategy_state.get("_live_strategy_runtime", {}).get("plan_date", "") >= trade.day):
-            raise AccountConflict("不支持回填历史、重算期初或更改已出票当日的账户")
+                or max(state.live_accounting.get("holdings", {}), default="") > trade.day
+                or state.live_accounting.get("cash_asof", "") > trade.day):
+            raise AccountConflict("不支持回填历史、未对齐估值或重算期初")
+        if state.strategy_state.get("_live_strategy_runtime", {}).get("plan_date") == trade.day:
+            state.live_accounting["manual_frozen_plan"] = trade.day
         if any(event.get("record_date") == trade.day
                for event in state.live_accounting.get("dividends", {}).values()):
             raise AccountConflict("当日分红权益已确认，不能回改登记日持仓")
@@ -143,7 +145,7 @@ def preview(portfolio, trade):
 
 
 def record_confirmed(portfolio, uid, trade, expected, result_revision):
-    """Worker primitive, intentionally not wired to a CLI, scheduler or web route."""
+    """Worker only; replays use the original durable receipt."""
     if not re.fullmatch(r"[0-9a-f]{32}", uid):
         raise ValueError("请求编号无效")
     fingerprint = digest(json.dumps([portfolio.portfolio_id, asdict(trade), expected, result_revision],

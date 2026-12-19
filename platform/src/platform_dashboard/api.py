@@ -23,10 +23,11 @@ from src.platform_core.metrics import safe_float
 from src.platform_core.runtime_config import PLATFORM_ROOT
 from src.platform_core.slippage import REQUIRED_SLIPPAGE_SCENARIOS
 
-from . import analytics, artifacts, investment
+from . import analytics, artifacts, investment, strategy_entries
 from .charts import DOWN, UP, chart, compare_charts, decomposition, line, performance
 
 app = FastAPI(title="Platform 策略看板")
+app.include_router(strategy_entries.router)
 app.include_router(investment.router)
 app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=4)
 ROOT = PLATFORM_ROOT

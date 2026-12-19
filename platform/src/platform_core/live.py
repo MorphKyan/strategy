@@ -82,6 +82,7 @@ class CycleResult:
     reconciled: bool
     plan: PlanResult | None
     notified: bool
+    preserved_plan: bool = False
 
 
 TICKET_COLUMNS = [
@@ -209,6 +210,8 @@ class LivePortfolio:
         asof = parse_date(asof_date)
         data = self._load_data(asof)
         plan_date = data.calendar[-1]
+        if state.live_accounting.get("manual_frozen_plan") == date_str(plan_date):
+            raise ValueError("补录前的当日建议已冻结，不重发或覆盖")
         latest_state_date = self._latest_account_date(state, self._read_real_nav_rows())
         if date_str(plan_date) < latest_state_date:
             raise ValueError(f"不能使用当前账户状态生成历史下单票：{plan_date} < {latest_state_date}")
@@ -322,6 +325,12 @@ class LivePortfolio:
         data = self._load_data(asof)
         if not force and asof not in data.calendar:
             return CycleResult(self.portfolio_id, asof, skipped_non_trading=True, reconciled=False, plan=None, notified=False)
+
+        existing = self._load_state()
+        if existing and existing.live_accounting.get("manual_frozen_plan") == date_str(data.calendar[-1]):
+            if holdings_csv is not None or external_flow:
+                raise ValueError("当日建议已冻结，请单独对账而非重跑环路")
+            return CycleResult(self.portfolio_id, asof, False, False, None, False, preserved_plan=True)
 
         reconciled = False
         if holdings_csv is not None:

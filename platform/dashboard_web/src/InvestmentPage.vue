@@ -2,6 +2,7 @@
 import { computed, inject, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import Button from './Button.vue'
+import StrategyEntries from './StrategyEntries.vue'
 import { endpoint, portfolioQuery, useResource, type Portfolio } from './api'
 
 const labels = { deposit: '资金转入', withdraw: '资金转出', buy: '买入成交', sell: '卖出成交', opening_position: '录入期初持仓' }
@@ -139,7 +140,7 @@ void loadStatus()
     <section class="ledger-section">
       <div>
         <h2>策略账户</h2>
-        <p>读取现有实盘策略组合。策略记账及两账间划拨暂未开放。</p>
+        <p>读取现有实盘策略组合。两账间划拨暂未开放。</p>
       </div>
       <p v-if="strategyError" role="alert">{{ strategyError }}</p>
       <ul v-if="real.length">
@@ -149,6 +150,7 @@ void loadStatus()
       </ul>
       <p v-else-if="portfolios">暂无实盘组合。</p>
       <p><RouterLink class="text-link" :to="{ name: 'portfolios' }">查看组合总览</RouterLink></p>
+      <StrategyEntries />
     </section>
     <section class="ledger-section" :aria-busy="busy">
       <div>

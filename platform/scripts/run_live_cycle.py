@@ -190,6 +190,9 @@ def main() -> int:
         force=args.force,
         external_flow=args.external_flow,
     )
+    if result.preserved_plan:
+        print("补录前的当日建议已冻结；不重算、不重发。")
+        return 0
     if result.skipped_non_trading:
         print(f"{args.asof_date} 不是交易日（或行情尚未更新到当日），本次跳过。--force 可强制按最近交易日出票。")
         return 0
