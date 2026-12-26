@@ -3,12 +3,13 @@ from __future__ import annotations
 import copy
 import json
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from src.platform_core.corporate_actions import (
-    apply_due_dividends, apply_due_splits, load_corporate_actions, resolve_split_effective_dates,
+    apply_due_dividends, apply_due_splits, book_missed_dividends, load_corporate_actions,
+    record_dividend_holdings, resolve_split_effective_dates,
 )
 from src.platform_core.data import LocalCsvBarData
 from src.platform_core.data_store import MarketDataStore, assets_from_config
@@ -121,6 +122,7 @@ class SimPortfolio:
         params = self.strategy_config.get("params", {})
 
         resolve_split_effective_dates(self.splits, self.code_to_asset_id, data)
+        dividend_book = state.strategy_state.get("_sim_dividends")
 
         for current_date in processing_dates:
             if state.last_date and current_date <= state.last_date:
@@ -128,9 +130,18 @@ class SimPortfolio:
             if current_date > target_date:
                 continue
 
+            if dividend_book is None:
+                # 首次启用时只从现有状态之后开始记账，更早的股息可能已入账，不能重复补。
+                since = state.last_date or current_date - timedelta(days=1)
+                dividend_book = {"since": date_str(since), "holdings": {}, "booked": []}
+                record_dividend_holdings(state, since, dividend_book)
+                state.strategy_state["_sim_dividends"] = dividend_book
+
             # 1. Process Splits（在 split_date 后首个真实交易日生效，见 corporate_actions）
             apply_due_splits(self.splits, state, self.code_to_asset_id, current_date)
 
+            # 2. 股息：先补记迟到事件，再确认当日除息并结转到期应收
+            book_missed_dividends(self.dividends, state, self.code_to_asset_id, current_date, dividend_book)
             apply_due_dividends(self.dividends, state, self.code_to_asset_id, current_date)
 
             bars = data.bars_on(current_date)
@@ -147,6 +158,8 @@ class SimPortfolio:
             orders, trades = process_strategy_day(strategy, context, self.execution, identity)
             order_rows.extend(order.to_row() for order in orders)
             trade_rows.extend(trade.to_row() for trade in trades)
+
+            record_dividend_holdings(state, current_date, dividend_book)
 
             prices = {asset_id: bar.close for asset_id, bar in bars.items()}
             total_value = state.total_value(prices)

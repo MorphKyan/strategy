@@ -74,6 +74,42 @@ def apply_due_dividends(dividends: list[dict[str, Any]], state: PortfolioState,
     state.dividend_receivables = remaining
 
 
+def book_missed_dividends(dividends: list[dict[str, Any]], state: PortfolioState,
+                          code_to_asset_id: dict[str, str], current_date: date,
+                          book: dict[str, Any]) -> None:
+    """补记除息日之后才进入分红表的股息；须在 ``apply_due_dividends`` 之前调用。
+
+    逐日推进的模拟组合只经过每个除息日一次，分红表晚到就会永久漏记。``book`` 随
+    状态持久化：``since`` 是开始记账的日期（更早的事件无从判断是否已入账，不补），
+    ``holdings`` 是持仓变动日的收盘数量，``booked`` 是已处理事件。漏记的股息按除息
+    日前一次收盘持仓确认，与当日入账同一口径；历史净值不回改。
+    """
+    today = current_date.isoformat()
+    for dividend in dividends:
+        asset_id = code_to_asset_id.get(dividend["code"])
+        ex_date = dividend["ex_date"].isoformat()
+        key = f"{dividend['code']}:{ex_date}"
+        if asset_id is None or key in book["booked"] or not book["since"] < ex_date <= today:
+            continue
+        book["booked"].append(key)
+        if ex_date == today:
+            continue  # 当日除息由 apply_due_dividends 按现有持仓确认
+        snapshot = max(day for day in book["holdings"] if day < ex_date)
+        quantity = book["holdings"][snapshot].get(asset_id, 0.0)
+        if quantity > 0:
+            state.dividend_receivables.append({"asset_id": asset_id,
+                "payment_date": dividend["payment_date"],
+                "amount": quantity * dividend["dividend_per_share"]})
+
+
+def record_dividend_holdings(state: PortfolioState, current_date: date, book: dict[str, Any]) -> None:
+    """持仓数量有变时追加当日收盘快照，供事后补记股息。"""
+    quantities = {asset_id: position.quantity for asset_id, position in state.positions.items() if position.quantity > 0}
+    holdings = book["holdings"]
+    if not holdings or holdings[max(holdings)] != quantities:
+        holdings[current_date.isoformat()] = quantities
+
+
 def resolve_split_effective_dates(
     splits: list[dict[str, Any]],
     code_to_asset_id: dict[str, str],

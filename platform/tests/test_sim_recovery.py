@@ -138,3 +138,59 @@ def test_failed_run_stays_excluded_after_a_later_different_window_commits(tmp_pa
     loaded.advance("2024-01-04")
     assert [row["date"] for row in load_shadow_nav(portfolio.portfolio_dir)] == ["2024-01-04"]
     assert read_portfolio_nav(portfolio.portfolio_dir, "sim")["date"].dt.date.tolist() == [date(2024, 1, 4)]
+
+
+def _write_dividend(tmp_path, ex_date, payment_date, per_share=0.5):
+    path = tmp_path / "data" / "platform_dividends.csv"
+    header = "" if path.exists() else "code,ex_date,dividend_per_share,payment_date\n"
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(f"{header}A,{ex_date},{per_share},{payment_date}\n")
+
+
+def _advance(portfolio, day):
+    store = InMemoryStore()
+    try:
+        reloaded = SimPortfolio.load("test", portfolio.config, store)
+        reloaded.advance(day)
+        return reloaded
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("known_on_time", [True, False])
+def test_dividend_is_booked_once_even_when_the_table_arrives_late(tmp_path, known_on_time):
+    portfolio, _ = _portfolio(tmp_path, InMemoryStore())
+    dates = pd.bdate_range("2024-01-02", periods=6)
+    pd.DataFrame({"trade_date": dates, "close": 10., "volume": 1000.}).to_csv(tmp_path / "data" / "A.csv", index=False)
+    if known_on_time:
+        _write_dividend(tmp_path, "2024-01-04", "2024-01-05")
+    _advance(portfolio, "2024-01-04")  # 01-03 建仓 100 份，01-04 除息
+    if not known_on_time:
+        _write_dividend(tmp_path, "2024-01-04", "2024-01-05")
+    for day in ("2024-01-05", "2024-01-08", "2024-01-09"):
+        final = _advance(portfolio, day)
+    assert final.state.positions["A"].quantity * 10 + final.state.cash == pytest.approx(1050.)
+    assert final.state.dividend_receivables == []
+    assert final.state.strategy_state["_sim_dividends"]["booked"] == ["A:2024-01-04"]
+    nav = {row["date"]: row["total_value"] for row in load_shadow_nav(final.portfolio_dir)}
+    assert nav["2024-01-04"] == (1050. if known_on_time else 1000.)
+    assert nav["2024-01-05"] == nav["2024-01-09"] == 1050.
+
+
+def test_late_dividend_uses_holdings_before_the_ex_date(tmp_path):
+    portfolio, _ = _portfolio(tmp_path, InMemoryStore())
+    _advance(portfolio, "2024-01-03")  # 除息日当天才买入，不享有股息
+    _write_dividend(tmp_path, "2024-01-03", "2024-01-04")
+    final = _advance(portfolio, "2024-01-04")
+    assert final.state.positions["A"].quantity == 100.
+    assert final.state.cash == 0. and final.state.dividend_receivables == []
+
+
+def test_state_without_dividend_history_never_backfills_older_events(tmp_path):
+    portfolio, _ = _portfolio(tmp_path, InMemoryStore())
+    _advance(portfolio, "2024-01-03")
+    state = json.loads(portfolio.state_path.read_text(encoding="utf-8"))
+    del state["strategy_state"]["_sim_dividends"]
+    portfolio.state_path.write_text(json.dumps(state), encoding="utf-8")
+    _write_dividend(tmp_path, "2024-01-03", "2024-01-04")
+    assert _advance(portfolio, "2024-01-04").state.cash == 0.
