@@ -22,7 +22,7 @@
       --config configs\\domestic_rolling_bond_10y.yaml [--notify]
 
   # ③ 一键环路（适合 Windows 任务计划每个工作日收盘后调用）：
-  #    sync 行情 → （提供 --holdings 时）reconcile → plan → （--notify 时）推送
+  #    sync 分红表与行情 → （提供 --holdings 时）reconcile → plan → （--notify 时）推送
   #    非交易日/数据未更新到当日时自动跳过，不会重复出票
   .\\env\\Scripts\\python.exe platform\\scripts\\run_live_cycle.py cycle ^
       --config configs\\domestic_rolling_bond_10y.yaml --sync --notify
@@ -52,6 +52,7 @@ reconcile/plan 单独使用时，跑之前先同步行情（sync_all_market_data
 
 import argparse
 import os
+import subprocess
 import sys
 from datetime import date
 from pathlib import Path
@@ -69,6 +70,30 @@ if hasattr(sys.stdout, "reconfigure"):
 
 from src.platform_core.live import LivePortfolio
 from src.platform_core.notify import send_notification
+
+
+DIVIDEND_SYNC_TIMEOUT_SECONDS = 60
+
+
+def sync_dividends(config_path: Path, data_dir: Path) -> str | None:
+    """估值前更新组合标的的分红表；失败只返回提示文字，绝不阻断日报与下单票。
+
+    用子进程是因为 AKShare 的请求没有超时，上游挂起时只能靠杀进程保住日报。
+    """
+    command = [sys.executable, str(ROOT / "scripts" / "fetch_etf_dividends.py"),
+               "--config", str(config_path), "--data-dir", str(data_dir), "--dividends-only"]
+    try:
+        done = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+                              timeout=DIVIDEND_SYNC_TIMEOUT_SECONDS)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        print(f"分红表更新失败（{type(exc).__name__}: {exc}），沿用本地分红表继续。")
+    else:
+        print(done.stdout)
+        if done.returncode == 0:
+            return None
+        print(f"分红表更新失败，沿用本地分红表继续：\n{done.stderr}")
+    return "⚠️ 今日分红检查未成功，若恰逢 ETF 除息，总值可能暂时偏低；下次检查成功后自动补记。"
 
 
 def notify_and_report(title: str, text: str, config: dict, portfolio: LivePortfolio | None = None) -> bool:
@@ -180,13 +205,19 @@ def main() -> int:
 
     # cycle
     holdings = ROOT / args.holdings if args.holdings else None
-    notifier = (lambda title, text: notify_and_report(title, text, config, portfolio)) if args.notify else None
+    dividend_warning = sync_dividends(config_path, portfolio.market_dir) if args.sync else None
+
+    def notifier(title: str, text: str) -> bool:
+        if dividend_warning and title.startswith("组合日报 "):
+            text = f"{dividend_warning}\n\n{text}"  # 置顶，手机推送预览才看得到
+        return notify_and_report(title, text, config, portfolio)
+
     result = portfolio.cycle(
         asof_date=args.asof_date,
         holdings_csv=holdings,
         cash=args.cash,
         do_sync=True if args.sync else None,
-        notifier=notifier,
+        notifier=notifier if args.notify else None,
         force=args.force,
         external_flow=args.external_flow,
     )

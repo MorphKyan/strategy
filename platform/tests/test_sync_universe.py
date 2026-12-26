@@ -178,3 +178,27 @@ def test_corporate_action_sync_attempts_all_etfs_before_reporting_failures(tmp_p
 
     assert ("510300", "分红送配详情") in client.calls
     assert ("510300", "拆分详情") in client.calls
+
+
+def test_dividends_only_skips_splits_and_hfq_factors(tmp_path: Path):
+    client = _FakeAkshare()
+
+    sync_etf_corporate_actions([_asset("511090")], data_dir=tmp_path, client=client, dividends_only=True)
+
+    assert client.calls == [("511090", "分红送配详情")]
+    assert [path.name for path in tmp_path.iterdir()] == ["platform_dividends.csv"]
+
+
+@pytest.mark.parametrize("payment", ["", None, "2025-11-01"])
+def test_dividend_with_incomplete_dates_is_deferred_until_upstream_fills_it(tmp_path: Path, payment):
+    class Client(_FakeAkshare):
+        def fund_open_fund_info_em(self, symbol, indicator):
+            frame = super().fund_open_fund_info_em(symbol, indicator)
+            return frame.assign(分红发放日=payment) if len(frame) else frame
+
+    with pytest.raises(RuntimeError, match="分红日期不完整"):
+        sync_etf_corporate_actions([_asset("511090")], data_dir=tmp_path, client=Client(), dividends_only=True)
+    assert not (tmp_path / "platform_dividends.csv").exists()
+
+    sync_etf_corporate_actions([_asset("511090")], data_dir=tmp_path, client=_FakeAkshare(), dividends_only=True)
+    assert len(pd.read_csv(tmp_path / "platform_dividends.csv")) == 1

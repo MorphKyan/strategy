@@ -66,8 +66,12 @@ def sync_etf_corporate_actions(
     assets: Iterable[dict[str, Any]],
     data_dir: str | Path,
     client: Any | None = None,
+    dividends_only: bool = False,
 ) -> None:
-    """Fetch and merge dividend/split histories for every supplied ETF asset."""
+    """Fetch and merge dividend/split histories for every supplied ETF asset.
+
+    ``dividends_only`` 供实盘每日环路使用：只更新分红表，不碰拆分表和复权因子。
+    """
     etfs = etf_assets(assets)
     if not etfs:
         print("No ETF assets supplied; nothing to fetch.")
@@ -95,6 +99,14 @@ def sync_etf_corporate_actions(
                     if dividend_per_share <= 0:
                         print(f"  - Skipped dividend row without a positive payout: {raw_dividend!r}")
                         continue
+                    dates = [str(row.get(c, "")) for c in ("权益登记日", "除息日", "分红发放日")]
+                    parsed = pd.to_datetime(pd.Series(dates), format="%Y-%m-%d", errors="coerce")
+                    if parsed.isna().any() or not parsed.is_monotonic_increasing:
+                        # 本地事件只增不改，残缺日期一旦入表就会卡住实盘记账；等上游补全后再收。
+                        print(f"  - Skipped dividend row with incomplete dates: {dates}")
+                        if dividends_only:
+                            failures.append(f"{code} 分红日期不完整 {dates}")
+                        continue
                     dividend_records.append(
                         {
                             "code": code,
@@ -112,6 +124,8 @@ def sync_etf_corporate_actions(
             print(f"  - Error fetching dividends: {exc}")
             failures.append(f"{code} dividends: {exc}")
 
+        if dividends_only:
+            continue
         try:
             frame = client.fund_open_fund_info_em(symbol=code, indicator="拆分详情")
             if frame.empty:
@@ -136,10 +150,11 @@ def sync_etf_corporate_actions(
             failures.append(f"{code} splits: {exc}")
 
     _merge_event_records(dividend_records, split_records, Path(data_dir))
-    from src.platform_core.hfq_factors import sync_corporate_action_hfq_factor
+    if not dividends_only:
+        from src.platform_core.hfq_factors import sync_corporate_action_hfq_factor
 
-    for etf in etfs:
-        print(f"  [hfq] {sync_corporate_action_hfq_factor(str(etf['code']), data_dir)}")
+        for etf in etfs:
+            print(f"  [hfq] {sync_corporate_action_hfq_factor(str(etf['code']), data_dir)}")
     if failures:
         detail = "; ".join(failures)
         raise RuntimeError(f"ETF corporate-action sync completed with {len(failures)} failed requests: {detail}")
@@ -234,6 +249,8 @@ def main(argv: list[str] | None = None) -> int:
         help="Asset as CODE[.EXCHANGE][:TYPE][=NAME]; only resolved ETFs are queried. Repeatable.",
     )
     parser.add_argument("--data-dir", default="data", help="Local platform data directory.")
+    parser.add_argument("--dividends-only", action="store_true",
+                        help="Only update the dividend table; skip splits and HFQ factors.")
     args = parser.parse_args(argv)
 
     if args.config:
@@ -248,7 +265,8 @@ def main(argv: list[str] | None = None) -> int:
     assets = etf_assets(merge_assets(configured, direct))
     if not assets:
         parser.error("no ETF assets were resolved")
-    sync_etf_corporate_actions(assets, data_dir=_resolve_path(args.data_dir))
+    sync_etf_corporate_actions(assets, data_dir=_resolve_path(args.data_dir),
+                               dividends_only=args.dividends_only)
     return 0
 
 
