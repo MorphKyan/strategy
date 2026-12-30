@@ -99,8 +99,6 @@ class MonthlyEqualWeightStrategy(Strategy):
         return TargetPortfolio({asset_id: weight for asset_id in universe})
 
     def should_check_rebalance(self, context: StrategyContext) -> bool:
-        if not context.params.get("rebalance_on_start", True) and context.state.last_date is None:
-            return False
-        if context.state.last_date is not None and not context.data.is_month_end(context.date):
-            return False
-        return True
+        if context.state.last_date is None:
+            return bool(context.params.get("rebalance_on_start", True))
+        return context.data.is_month_end(context.date)

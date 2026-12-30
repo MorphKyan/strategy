@@ -5,7 +5,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from src.platform_core.data import LocalCsvBarData
-from src.platform_core.models import Asset, Bar, PortfolioState, TargetPortfolio
+from src.platform_core.exchange_calendar import is_month_end_session, is_scheduled_session, next_scheduled_session
+from src.platform_core.models import Asset, Bar, PortfolioState, TargetPortfolio, parse_date
 
 
 @dataclass
@@ -103,33 +104,29 @@ class Strategy:
         return index if index < len(calendar) and calendar[index] == context.date else -1
 
     def should_check_rebalance(self, context: StrategyContext) -> bool:
-        if context.data is None or not hasattr(context.data, "calendar") or context.data.calendar is None:
-            return True
-        idx = Strategy._calendar_index(context)
-        if idx < 0:
-            return False
-        if idx == len(context.data.calendar) - 1:
-            return True
-        current = context.date
-        next_date = context.data.calendar[idx + 1]
-
-        freq = context.runtime.get("rebalance_frequency", "quarterly")
+        freq = context.runtime.get("rebalance_frequency")
+        if getattr(context.data, "calendar", None) is not None:
+            if Strategy._calendar_index(context) < 0:
+                return False
+        elif freq is None:
+            return True  # uninitialised standalone strategy with no declared frequency
+        freq = freq or "quarterly"
         if freq == "daily":
             return True
-        if freq == "semiannually":
-            return (current.year, (current.month - 1) // 6) != (next_date.year, (next_date.month - 1) // 6)
-        elif freq == "monthly":
+        current = parse_date(context.date)
+        if freq == "monthly":
             params = context.params if isinstance(context.params, dict) else {}
             anchor_day = params.get("rebalance_anchor_day")
-            if anchor_day is None and isinstance(context.runtime, dict):
+            if anchor_day is None:
                 anchor_day = context.runtime.get("rebalance_anchor_day")
-            if anchor_day is not None:
-                anchor = int(anchor_day)
-                if current.month != next_date.month:
-                    return True if anchor == 1 else (next_date.day >= anchor)
-                return current.day < anchor and next_date.day >= anchor
-            return current.year != next_date.year or current.month != next_date.month
-        else: # quarterly
-            current_quarter = (current.month - 1) // 3
-            next_quarter = (next_date.month - 1) // 3
-            return current.year != next_date.year or current_quarter != next_quarter
+            if anchor_day is None or int(anchor_day) == 1:
+                return is_month_end_session(current)
+            if not is_scheduled_session(current, as_of=current):
+                return False
+            following = next_scheduled_session(current, as_of=current)
+            anchor = int(anchor_day)
+            if following.month != current.month:
+                return following.day >= anchor
+            return current.day < anchor <= following.day
+        period = 6 if freq == "semiannually" else 3
+        return current.month % period == 0 and is_month_end_session(current)

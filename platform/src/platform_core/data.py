@@ -2,26 +2,26 @@ from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
 from copy import copy
-from datetime import date, timedelta
+from datetime import date
+from hashlib import sha256
 from math import isfinite
 from pathlib import Path
 from typing import Any, Iterable
 
 import pandas as pd
 
+from src.platform_core.bar_contract import LIQUIDITY_ALIASES, PRICE_ALIASES, check_ohlc, numeric_field, suspension_flags, validate_cached_identity
 from src.platform_core.data_store import CLOSE_COLUMNS, DataQualityReport, MarketDataStore, assets_from_config, validate_market_dates
+from src.platform_core.hfq_factors import factor_values_for_read
+from src.platform_core.exchange_calendar import is_month_end_session
 from src.platform_core.models import Asset, Bar, parse_date
+from src.platform_core.price_limits import event_paths, load_reference_events, set_price_limits, cash_mark_intervals
 from src.platform_core.runtime_config import market_data_dir
+from src.platform_core.split_observations import (OBSERVATION_EVIDENCE_COLUMNS, first_traded_observation_after,
+                                                      resolve_split_observation)
 
 
-PRICE_COLUMNS = {
-    "open": ["open", "open_price", "open_price_adjusted"],
-    "high": ["high", "high_price", "high_price_adjusted"],
-    "low": ["low", "low_price", "low_price_adjusted"],
-    "close": CLOSE_COLUMNS,
-    "volume": ["volume", "vol"],
-    "amount": ["amount", "turnover"],
-}
+PRICE_COLUMNS = {**PRICE_ALIASES, **LIQUIDITY_ALIASES}
 
 
 def _first_column(frame: pd.DataFrame, candidates: list[str]) -> str | None:
@@ -32,12 +32,19 @@ def _first_column(frame: pd.DataFrame, candidates: list[str]) -> str | None:
 
 
 class LocalCsvBarData:
-    def __init__(self, data_dir: str | Path, assets: Iterable[Asset], start_date: str | None = None, end_date: str | None = None):
+    def __init__(self, data_dir: str | Path, assets: Iterable[Asset], start_date: str | None = None,
+                 end_date: str | None = None, *, price_action_paths: dict[str, Path] | None = None):
         self.data_dir = Path(data_dir)
+        self.price_action_paths = dict(price_action_paths or {})
+        self._event_version = self._event_digests()
         self.assets = {asset.asset_id: asset for asset in assets}
         self.quality = DataQualityReport()
         self.real_bar_dates: dict[str, list[date]] = {}
+        self._split_market: dict[str, pd.DataFrame] = {}
+        self._unverified_ex_marks: dict[str, tuple[tuple[date, date | None], ...]] = {}
+        self._reference_events = load_reference_events(self.data_dir, self.price_action_paths, self.assets.values())
         self._full_frames = self._load_frames()
+        self.assert_event_version()
         full_dates = [set(dates) for dates in self.real_bar_dates.values()]
         self.full_common_dates = tuple(sorted(set.intersection(*full_dates))) if full_dates else ()
         self._full_adj_close = pd.DataFrame({
@@ -47,6 +54,15 @@ class LocalCsvBarData:
             asset_id: frame.get("acc_nav", frame["adj_close"]) for asset_id, frame in self._full_frames.items()
         }).sort_index()
         self._set_window(start_date, end_date)
+
+    def _event_digests(self) -> tuple:
+        files = (self.price_action_paths.get(k, self.data_dir / f"platform_{k}.csv")
+                 for k in ("dividends", "splits"))
+        return tuple(sha256(p.read_bytes()).hexdigest() if p.is_file() else None for p in files)
+
+    def assert_event_version(self) -> None:
+        if self._event_digests() != self._event_version:
+            raise ValueError("Corporate-action inputs changed after this market snapshot; reload before valuation.")
 
     def with_window(self, start_date: str | None = None, end_date: str | None = None) -> LocalCsvBarData:
         """Reuse validated quotes with a separate calendar for each run."""
@@ -78,28 +94,16 @@ class LocalCsvBarData:
         df = self._aligned_acc_nav if use_nav else self._aligned_adj_close
         return df.loc[df.index <= end_date, universe].dropna()
 
-    def extend_calendar(self) -> None:
-        """用已知后续交易日或下一工作日补齐边界，避免每日运行都被判成月末。"""
-        if not self.calendar:
-            return
-        last = self.calendar[-1]
-        following = min(
-            (day for asset_id in self.assets if (day := self.first_bar_date_after(asset_id, last)) is not None),
-            default=None,
-        )
-        if following is None:
-            following = last + timedelta(days=1)
-            while following.weekday() >= 5:
-                following += timedelta(days=1)
-        self.calendar.append(following)
-
     def _load_frames(self) -> dict[str, pd.DataFrame]:
         frames: dict[str, pd.DataFrame] = {}
         for asset in self.assets.values():
             path = self.data_dir / f"{asset.code}.csv"
             if not path.exists():
                 raise FileNotFoundError(f"Market data file not found for {asset.asset_id}: {path}")
-            raw = pd.read_csv(path)
+            raw = pd.read_csv(path, dtype={"code": str, "symbol": str, "fs_code": str, "security_code": str})
+            unverified = validate_cached_identity(raw, asset)
+            if unverified:
+                self.quality.notes.append(f"{asset.asset_id}: {unverified} legacy rows with unverified code/exchange.")
             if "trade_date" not in raw.columns:
                 raise ValueError(f"`trade_date` column is required in {path}")
 
@@ -110,7 +114,20 @@ class LocalCsvBarData:
             if raw["trade_date"].duplicated().any():
                 raise ValueError(f"Duplicate trade_date rows in {path}")
             factor_col = _first_column(raw, ["hfq_factor", "adjust_factor", "qfq_factor"])
-            sidecar_factor = self._sidecar_hfq_factor(asset, raw["trade_date"])
+            close_col = _first_column(raw, PRICE_COLUMNS["close"])
+            if close_col is None:
+                raise ValueError(f"No close price column found in {path}")
+            # Project locally derived factors from today's event version; frozen external
+            # factors (including nontrivial inline history) remain independently sourced.
+            close = numeric_field(raw, PRICE_ALIASES["close"], positive=True)
+            factor_input = pd.DataFrame({"trade_date": raw["trade_date"], "close": close})
+            for name in ("hfq_factor", "adjust_factor", "qfq_factor",
+                         *PRICE_ALIASES["open"], *OBSERVATION_EVIDENCE_COLUMNS):
+                if name in raw:
+                    factor_input[name] = raw[name]
+            self._split_market[asset.asset_id] = factor_input
+            sidecar_factor = factor_values_for_read(asset.code, self.data_dir, factor_input,
+                                                   action_paths=self.price_action_paths)
             if sidecar_factor is not None:
                 factor = sidecar_factor
                 self.quality.notes.append(f"{asset.asset_id}: using sidecar HFQ factor.")
@@ -125,66 +142,62 @@ class LocalCsvBarData:
                 raise ValueError(f"Invalid adjustment factors in {path}; factors must be finite and positive.")
 
             normalized = pd.DataFrame({"date": raw["trade_date"]})
-            close_col = _first_column(raw, PRICE_COLUMNS["close"])
-            if close_col is None:
-                raise ValueError(f"No close price column found in {path}")
-
-            close = pd.to_numeric(raw[close_col], errors="coerce")
-            if (close <= 0).any() or not close.dropna().map(isfinite).all():
-                raise ValueError(f"Invalid close prices in {path}; prices must be finite and positive.")
-            for field_name in ["open", "high", "low"]:
-                source = _first_column(raw, PRICE_COLUMNS[field_name])
-                if source is None:
-                    normalized[field_name] = close
-                    self.quality.notes.append(f"{asset.asset_id}: missing {field_name}; filled with close.")
-                else:
-                    normalized[field_name] = pd.to_numeric(raw[source], errors="coerce")
             normalized["close"] = close
+            for field_name in ("open", "high", "low"):
+                prices = numeric_field(raw, PRICE_ALIASES[field_name], positive=True)
+                # A close-only published index is a *virtual* research series, never an ETF fill.
+                normalized[field_name] = prices.fillna(close) if asset.asset_type == "index" else prices
+            check_ohlc(normalized)
             normalized["adj_close"] = close * factor
             if "acc_nav" in raw.columns:
-                normalized["acc_nav"] = pd.to_numeric(raw["acc_nav"], errors="coerce")
-
-            for field_name in ["volume", "amount"]:
-                source = _first_column(raw, PRICE_COLUMNS[field_name])
-                if source is None:
-                    normalized[field_name] = 0.0
-                    self.quality.notes.append(f"{asset.asset_id}: missing {field_name}; filled with 0.")
-                else:
-                    normalized[field_name] = pd.to_numeric(raw[source], errors="coerce").fillna(0.0)
-                if (normalized[field_name] < 0).any() or not normalized[field_name].map(isfinite).all():
-                    raise ValueError(f"Invalid {field_name} in {path}; values must be finite and nonnegative.")
+                normalized["acc_nav"] = pd.to_numeric(raw["acc_nav"], errors="raise")
+            for field_name, aliases in LIQUIDITY_ALIASES.items():
+                normalized[field_name] = numeric_field(raw, aliases)
+            status = (suspension_flags(raw["is_suspended"]).fillna(False) if "is_suspended" in raw
+                      else pd.Series(False, index=raw.index))
+            if (status & normalized["volume"].gt(0)).any():
+                raise ValueError(f"Conflicting suspension and volume in {path}")
+            normalized["is_suspended"] = status
+            reason = pd.Series("", index=raw.index)
+            if asset.asset_type != "index":
+                reason.loc[normalized[["open", "high", "low"]].isna().any(axis=1)] = "incomplete_ohlc"
+                if asset.asset_type != "futures":
+                    reason.loc[normalized["volume"].eq(0)] = "zero_volume"
+                    reason.loc[normalized["volume"].isna()] = "unknown_volume"
+            normalized["valuation_only_reason"] = reason
+            if (reason.ne("") & ~status).any():
+                self.quality.notes.append(f"{asset.asset_id}: incomplete or zero-volume bars are valuation-only.")
 
             normalized = normalized.sort_values("date").dropna(subset=["close"])
             self.real_bar_dates[asset.asset_id] = normalized["date"].tolist()
 
-            previous_close = normalized["close"].shift(1)
-            if asset.price_limit_pct is None:
-                normalized["limit_up"] = None
-                normalized["limit_down"] = None
-            else:
-                normalized["limit_up"] = (previous_close * (1 + asset.price_limit_pct)).round(2)
-                normalized["limit_down"] = (previous_close * (1 - asset.price_limit_pct)).round(2)
-            if asset.asset_type in {"index", "futures"}:
-                normalized["is_suspended"] = False
-            else:
-                normalized["is_suspended"] = normalized["volume"].fillna(0.0) <= 0
+            normalized["valuation_reference_close"] = numeric_field(
+                raw, ("pre_close", "prev_close", "previous_close"), positive=True).reindex(normalized.index)
+            events = self._reference_events.get(asset.code, ())
+            missing_refs = set_price_limits(normalized, raw, asset, events)
+            pending, self._unverified_ex_marks[asset.asset_id] = cash_mark_intervals(raw, events)
+            for start, stop in pending:
+                invalid = normalized["date"].ge(start)
+                if stop is not None:
+                    invalid &= normalized["date"].lt(stop)
+                # Cash has no reinvestment price yet; even a verified inactive
+                # ex-mark cannot stand for a traded observation in HFQ signals.
+                normalized.loc[invalid, "adj_close"] = float("nan")
+            for start, stop in self._unverified_ex_marks[asset.asset_id]:
+                invalid = normalized["date"].ge(start)
+                if stop is not None:
+                    invalid &= normalized["date"].lt(stop)
+                normalized.loc[invalid, "valuation_only_reason"] = "unverified_ex_price"
+            if missing_refs:
+                self.quality.notes.append(f"{asset.asset_id}: {missing_refs} rows without a verified price-limit reference.")
             frames[asset.asset_id] = normalized.set_index("date", drop=False)
         validate_market_dates({asset_id: dates[-1] if dates else None
                                for asset_id, dates in self.real_bar_dates.items()}, date.today())
         return frames
 
-    def _sidecar_hfq_factor(self, asset: Asset, trade_dates: pd.Series) -> pd.Series | None:
-        path = self.data_dir / f"{asset.code}_hfq_factor.csv"
-        if not path.exists():
-            return None
-        factor_frame = pd.read_csv(path)
-        if "trade_date" not in factor_frame.columns or "hfq_factor" not in factor_frame.columns:
-            raise ValueError(f"Invalid sidecar HFQ factor file: {path}")
-        factor_frame["trade_date"] = pd.to_datetime(factor_frame["trade_date"]).dt.date
-        if factor_frame["trade_date"].isna().any() or factor_frame["trade_date"].duplicated().any():
-            raise ValueError(f"Missing or duplicate HFQ factor dates: {path}")
-        factor_by_date = factor_frame.set_index("trade_date")["hfq_factor"].sort_index().ffill()
-        return factor_by_date.reindex(trade_dates, method="ffill").reset_index(drop=True).fillna(1.0)
+    def is_unverified_ex_mark(self, asset_id: str, current_date: date) -> bool:
+        return any(start <= current_date and (stop is None or current_date < stop)
+                   for start, stop in self._unverified_ex_marks.get(asset_id, ()))
 
     def bars_on(self, current_date: date) -> dict[str, Bar]:
         bars: dict[str, Bar] = {}
@@ -198,10 +211,13 @@ class LocalCsvBarData:
                     high=float(row["high"]),
                     low=float(row["low"]),
                     close=float(row["close"]),
-                    amount=float(row["amount"]),
+                    amount=float(row["amount"]) if pd.notna(row["amount"]) else None,
                     limit_up=float(row["limit_up"]) if pd.notna(row["limit_up"]) else None,
                     limit_down=float(row["limit_down"]) if pd.notna(row["limit_down"]) else None,
                     is_suspended=bool(row["is_suspended"]),
+                    valuation_only_reason=row["valuation_only_reason"] or None,
+                    valuation_reference_close=(float(row["valuation_reference_close"])
+                                               if pd.notna(row["valuation_reference_close"]) else None),
                 )
                 continue
 
@@ -212,33 +228,35 @@ class LocalCsvBarData:
                 bars[asset_id] = Bar(
                     date=current_date,
                     asset_id=asset_id,
-                    open=close,
-                    high=close,
-                    low=close,
+                    open=float("nan"),
+                    high=float("nan"),
+                    low=float("nan"),
                     close=close,
-                    is_suspended=True,
+                    valuation_only_reason=("unverified_ex_price" if self.is_unverified_ex_mark(asset_id, current_date)
+                                           else "missing_market_bar"),
+                    valuation_reference_close=close,
                 )
         return bars
 
-    def first_bar_date_after(self, asset_id: str, after_date: date) -> date | None:
-        """该资产在 after_date 之后第一个有真实行情行的日期。
+    def first_bar_date_after(self, asset_id: str, after_date: date, split_ratio: float | None = None,
+                             *, asof: date | str | None = None) -> date | None:
+        """First confirmed traded price after the reference day, not a stale or unknown row.
 
-        bars_on() 对缺失日会用前收合成停牌 bar，那种日期不算；只认 CSV 里真实存在的行。
-        用于份额拆分生效日解析：价格要到拆分基准日后的首个真实交易日才反映除权。
+        Resolve against the complete validated snapshot, not a clipped backtest
+        window: a pre-window share conversion must not be reapplied on its first day.
+        Legacy price-only research needs the stated split ratio to corroborate its unit.
         """
-        dates = self.real_bar_dates.get(asset_id)
-        if not dates:
+        market = self._split_market.get(asset_id)
+        if market is None:
             return None
-        index = bisect_right(dates, after_date)
-        return dates[index] if index < len(dates) else None
+        if asof is not None:
+            market = market.loc[market.trade_date <= parse_date(asof)]
+        if split_ratio is None:
+            return first_traded_observation_after(market, after_date)
+        return resolve_split_observation(market, after_date, split_ratio).require_effective_date()
 
     def is_month_end(self, current_date: date) -> bool:
-        idx = bisect_left(self.calendar, current_date)
-        if idx == len(self.calendar) or self.calendar[idx] != current_date:
-            return False
-        if idx == len(self.calendar) - 1:
-            return True
-        return self.calendar[idx + 1].month != current_date.month
+        return current_date in self._aligned_adj_close.index and is_month_end_session(current_date)
 
 
 def load_backtest_market(config: dict[str, Any]) -> LocalCsvBarData:
@@ -251,7 +269,7 @@ def load_backtest_market(config: dict[str, Any]) -> LocalCsvBarData:
         # The research end date does not cap the freshness check.
         start = (config.get("backtest") or {}).get("start_date")
         sync_report = MarketDataStore(directory).sync_assets(assets, start=start, end=None, fetch=True)
-    market = LocalCsvBarData(directory, assets)
+    market = LocalCsvBarData(directory, assets, price_action_paths=event_paths(config))
     if sync_report is not None:
         market.quality.notes.extend(sync_report.notes)
     return market

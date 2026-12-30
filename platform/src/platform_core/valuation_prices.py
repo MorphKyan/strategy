@@ -61,6 +61,9 @@ def close_snapshot(
         for asset_id in code_to_asset_id.values()
     ):
         return None
+    if any(getattr(bar, "valuation_only_reason", None) == "unverified_ex_price"
+           for bar in data.bars_on(day).values()):
+        return None
     prices = {code: float(used_prices[asset_id]) for code, asset_id in code_to_asset_id.items()}
     if any(not isfinite(price) or price <= 0 for price in prices.values()):
         return None

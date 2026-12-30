@@ -52,6 +52,7 @@ def load_real_nav(live_dir: str | Path) -> list[dict[str, Any]]:
                 "total_value": float(row["total_value"]),
                 "nav_value": float(row["unit_nav"]) if "unit_nav" in row else float(row["total_value"]),
                 "cash": float(row["cash"]),
+                **{f: float(row[f]) for f in ("units", "external_flow", "positions_value") if row.get(f) not in ("", None)},
             }
             for row in csv.DictReader(handle)
         ]
@@ -96,6 +97,39 @@ def previous_month(today: date) -> str:
     return f"{last_of_prev.year:04d}-{last_of_prev.month:02d}"
 
 
+def _validate_funding_breaks(real, shadow, first, last):
+    """Unitized broker NAV is a carried quote during an unfunded interval, not an invested observation."""
+    preceding = [d for d in real if d < first]
+    dates = ([max(preceding)] if preceding else []) + sorted(d for d in real if first <= d <= last)
+    for i, day in enumerate(dates):
+        row = real[day]
+        total = row["total_value"]
+        if not math.isfinite(total) or total < 0:
+            raise ValueError(f"{day} 实盘总资产不是非负有限数")
+        if day < first:
+            continue
+        prev = real[dates[i-1]] if i else None
+        prev_empty = prev is not None and prev["total_value"] == 0
+        if total != 0 and not prev_empty:
+            continue
+        if (row.get("external_flow") is None or not math.isfinite(row["external_flow"])
+                or (total == 0 and (row.get("units") != 0 or row["cash"] != 0 or row.get("positions_value", 0) != 0))):
+            raise ValueError(f"{day} 零资金段缺少已确认的份额、资金流或空仓余额依据")
+        if prev is not None and prev["total_value"] > 0:
+            units = prev.get("units", 0)
+            price = row.get("nav_value", 0)
+            tolerance = .005 + 5e-7*abs(price) + 5e-9*abs(units)
+            if (row["external_flow"] >= 0 or not math.isfinite(units) or units <= 0
+                    or abs(units*price + row["external_flow"]) > tolerance):
+                raise ValueError(f"{day} 真实全赎金额与期初份额及结算净值不符")
+        elif prev_empty:
+            if (total != row["external_flow"] or prev.get("nav_value") != row.get("nav_value")):
+                raise ValueError(f"{day} 无法核实空窗或重新投入的单位净值")
+        if (first < day <= last and prev is not None
+                and (total == 0) != (prev["total_value"] == 0) and day not in shadow):
+            raise ValueError(f"{day} 缺少赎回/重新投入日的模型估值，无法隔离持资区间")
+
+
 def build_live_attribution(
     real_rows: list[dict[str, Any]],
     shadow_rows: list[dict[str, Any]],
@@ -131,12 +165,21 @@ def build_live_attribution(
     shadow_series = [shadow_by_date[d]["total_value"] for d in aligned_dates]
     if any(not math.isfinite(value) or value <= 0 for value in real_series + shadow_series):
         raise ValueError("归因收益需要有限正净值；请核对单位净值和影子模型台账。")
-    real_returns = [b / a - 1.0 for a, b in zip(real_series, real_series[1:])]
-    shadow_returns = [b / a - 1.0 for a, b in zip(shadow_series, shadow_series[1:])]
-    diffs = [r - m for r, m in zip(real_returns, shadow_returns)]
-
-    real_cum = real_series[-1] / real_series[0] - 1.0
-    shadow_cum = shadow_series[-1] / shadow_series[0] - 1.0
+    _validate_funding_breaks(real_by_date, shadow_by_date, aligned_dates[0], aligned_dates[-1])
+    pairs = [i for i in range(len(aligned_dates)-1) if real_by_date[aligned_dates[i]]["total_value"] > 0]
+    excluded = len(aligned_dates) - 1 - len(pairs)
+    result.update(observations=len(pairs), sufficient=len(pairs) >= MIN_OBSERVATIONS,
+                  unfunded_intervals=excluded,
+                  calendar_real_return=real_series[-1]/real_series[0]-1,
+                  calendar_shadow_return=shadow_series[-1]/shadow_series[0]-1)
+    result["calendar_return_difference"] = result["calendar_real_return"] - result["calendar_shadow_return"]
+    if not pairs:
+        return result
+    real_factors = [real_series[i+1] / real_series[i] for i in pairs]
+    shadow_factors = [shadow_series[i+1] / shadow_series[i] for i in pairs]
+    diffs = [r-m for r,m in zip(real_factors,shadow_factors)]
+    real_cum = math.prod(real_factors) - 1.0
+    shadow_cum = math.prod(shadow_factors) - 1.0
     diff_cum = real_cum - shadow_cum
 
     if len(diffs) > 1:
@@ -146,8 +189,9 @@ def build_live_attribution(
     else:
         te_annualized = None
 
-    real_cash_w = [real_by_date[d]["cash"] / real_by_date[d]["total_value"] for d in aligned_dates if real_by_date[d]["total_value"] > 0]
-    shadow_cash_w = [shadow_by_date[d]["cash"] / shadow_by_date[d]["total_value"] for d in aligned_dates if shadow_by_date[d]["total_value"] > 0]
+    cash_dates = [aligned_dates[i] for i in pairs] if excluded else [d for d in aligned_dates if real_by_date[d]["total_value"] > 0]
+    real_cash_w = [real_by_date[d]["cash"] / real_by_date[d]["total_value"] for d in cash_dates]
+    shadow_cash_w = [shadow_by_date[d]["cash"] / shadow_by_date[d]["total_value"] for d in cash_dates]
     mean_real_cash = sum(real_cash_w) / len(real_cash_w) if real_cash_w else 0.0
     mean_shadow_cash = sum(shadow_cash_w) / len(shadow_cash_w) if shadow_cash_w else 0.0
     cash_drag_component = -(mean_real_cash - mean_shadow_cash) * shadow_cum
@@ -180,6 +224,13 @@ def render_attribution_md(result: dict[str, Any], live_id: str, shadow_id: str, 
         "> 纪律：本报告**只记录、不据此改持仓或改参数**；位置层面误差由阈值带自愈。",
         "",
     ]
+    if result.get("unfunded_intervals"):
+        lines += [
+            f"> 真实账户含零份额空窗：同口径指标仅比较实际持资区间，排除 {result['unfunded_intervals']} 个无在投资金区间。",
+            f"> 完整日历口径另列：真实 {result['calendar_real_return']:+.4%}；持续投入的模型 "
+            f"{result['calendar_shadow_return']:+.4%}；差额 {result['calendar_return_difference']:+.4%}（不混入执行偏差）。",
+            "",
+        ]
     if not result.get("sufficient"):
         lines += [
             f"**样本不足**（收益观测 < {MIN_OBSERVATIONS}），本月不出具归因结论，仅存档。",

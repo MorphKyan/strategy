@@ -69,7 +69,8 @@ def test_actual_valuation_on_missing_bar_day_does_not_claim_complete_prices(tmp_
     data = LocalCsvBarData(p.market_dir, p.assets.values(), end_date="2024-01-31")
     day = parse_date("2024-01-30")
     bars = data.bars_on(day)
-    assert bars["B"].is_suspended
+    assert not bars["B"].is_suspended
+    assert bars["B"].valuation_only_reason == "missing_market_bar"
     prices = {a: bar.close for a, bar in bars.items()}
     assert close_snapshot(data, day, prices, p.code_to_asset_id) is None
     # Exercise the valuation writer itself independently of the existing

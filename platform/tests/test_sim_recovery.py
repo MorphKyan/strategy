@@ -16,7 +16,8 @@ def _portfolio(tmp_path, store):
     data = tmp_path / "data"
     data.mkdir()
     pd.DataFrame({"trade_date": pd.bdate_range("2024-01-02", periods=3), "close": [10.] * 3,
-                  "volume": [1000.] * 3}).to_csv(data / "A.csv", index=False)
+                  "open": [10.] * 3, "high": [10.] * 3, "low": [10.] * 3,
+                  "volume": [1000.] * 3, "amount": [10000.] * 3}).to_csv(data / "A.csv", index=False)
     config = {"data": {"data_dir": str(data)},
               "assets": [{"asset_id": "A", "code": "A", "lot_size": 1, "price_limit_pct": None}],
               "strategy": {"strategy_name": "monthly_equal_weight", "params": {"universe": ["A"]}},
@@ -161,7 +162,7 @@ def _advance(portfolio, day):
 def test_dividend_is_booked_once_even_when_the_table_arrives_late(tmp_path, known_on_time):
     portfolio, _ = _portfolio(tmp_path, InMemoryStore())
     dates = pd.bdate_range("2024-01-02", periods=6)
-    pd.DataFrame({"trade_date": dates, "close": 10., "volume": 1000.}).to_csv(tmp_path / "data" / "A.csv", index=False)
+    pd.DataFrame({"trade_date": dates, "close": 10., "open": 10., "high": 10., "low": 10., "volume": 1000., "amount": 10000.}).to_csv(tmp_path / "data" / "A.csv", index=False)
     if known_on_time:
         _write_dividend(tmp_path, "2024-01-04", "2024-01-05")
     _advance(portfolio, "2024-01-04")  # 01-03 建仓 100 份，01-04 除息

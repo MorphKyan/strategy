@@ -106,7 +106,10 @@ class FinshareDataSource:
                 bars = fetch(provider, symbol, exchange, first, last)
                 if not bars:
                     raise ValueError("no raw bars")
-                return pd.DataFrame(bars).sort_values("trade_date").reset_index(drop=True)
+                # Both adapters verified the wire identity before constructing bars.
+                # Preserve that independent evidence through normalization and persistence.
+                frame = pd.DataFrame(bars).assign(code=f"{symbol}.{exchange}", market=exchange.lower())
+                return frame.sort_values("trade_date").reset_index(drop=True)
             except Exception as exc:
                 failures.append(f"{name}: {exc}")
         raise RuntimeError(f"No verified unadjusted bars for {code}: {'; '.join(failures)}")
@@ -141,6 +144,8 @@ def _raw_bar(row: list, provider: str, first: date, last: date, *, amount: bool)
     turnover = float(row[6]) if amount else None
     if not all(isfinite(x) and x > 0 for x in (open_, close, high, low)):
         raise ValueError("invalid raw prices")
+    if not low <= min(open_, close) <= max(open_, close) <= high:
+        raise ValueError("inconsistent raw OHLC")
     if not isfinite(volume) or volume < 0 or (turnover is not None and (not isfinite(turnover) or turnover < 0)):
         raise ValueError("invalid raw volume/amount")
     return {
@@ -224,6 +229,12 @@ def _tencent_raw(provider: Any, symbol: str, exchange: str, first: date, last: d
         page = _checked_bars([
             _raw_bar(row, "tencent", first, page_end, amount=False) for row in rows
         ])
+        if len(page) > _TENCENT_PAGE_SIZE:
+            raise ValueError("Tencent exceeded requested page size")
+        if not page and bars:
+            # A full previous page is not proof of complete history: the service
+            # may have truncated all earlier data. Never publish that as a successful backfill.
+            raise ValueError(f"Tencent raw history truncated; no earlier page through {page_end}")
         bars.extend(page)
         if len(page) < _TENCENT_PAGE_SIZE:
             break

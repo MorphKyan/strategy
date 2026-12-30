@@ -11,6 +11,7 @@ from src.platform_core.corporate_actions import (
     apply_due_dividends, apply_due_splits, book_missed_dividends, load_corporate_actions,
     record_dividend_holdings, resolve_split_effective_dates,
 )
+from src.platform_core.price_limits import event_paths
 from src.platform_core.data import LocalCsvBarData
 from src.platform_core.data_store import MarketDataStore, assets_from_config
 from src.platform_core.execution import ExecutionConfig, ExecutionEngine
@@ -51,8 +52,6 @@ class SimPortfolio:
 
         self.execution = ExecutionEngine(ExecutionConfig.from_config(config.get("execution", {})))
         self.code_to_asset_id = {asset.code: asset_id for asset_id, asset in self.assets.items()}
-        self.dividends = load_corporate_actions(self.config, "dividends")
-        self.splits = load_corporate_actions(self.config, "splits")
 
     @classmethod
     def load(
@@ -106,10 +105,15 @@ class SimPortfolio:
             data_dir=self.market_dir,
             assets=self.assets.values(),
             start_date=(self.config.get("backtest") or {}).get("start_date"),
+            price_action_paths=event_paths(self.config),
             end_date=date_str(target_date),
         )
+        # Sync may have produced a different set of events since this portfolio
+        # was constructed. Use the SAME version for quantities/cash and adjusted prices.
+        dividends = load_corporate_actions(self.config, "dividends")
+        splits = load_corporate_actions(self.config, "splits")
+        data.assert_event_version()
         processing_dates = list(data.calendar)
-        data.extend_calendar()
 
         run_dir = self.portfolio_dir / "runs" / f"{date_str(target_date)}_{datetime.now().strftime('%H%M%S_%f')}"
         run_dir.mkdir(parents=True, exist_ok=False)
@@ -121,7 +125,7 @@ class SimPortfolio:
         runtime: dict[str, Any] = {}
         params = self.strategy_config.get("params", {})
 
-        resolve_split_effective_dates(self.splits, self.code_to_asset_id, data)
+        resolve_split_effective_dates(splits, self.code_to_asset_id, data)
         dividend_book = state.strategy_state.get("_sim_dividends")
 
         for current_date in processing_dates:
@@ -138,11 +142,11 @@ class SimPortfolio:
                 state.strategy_state["_sim_dividends"] = dividend_book
 
             # 1. Process Splits（在 split_date 后首个真实交易日生效，见 corporate_actions）
-            apply_due_splits(self.splits, state, self.code_to_asset_id, current_date)
+            apply_due_splits(splits, state, self.code_to_asset_id, current_date)
 
             # 2. 股息：先补记迟到事件，再确认当日除息并结转到期应收
-            book_missed_dividends(self.dividends, state, self.code_to_asset_id, current_date, dividend_book)
-            apply_due_dividends(self.dividends, state, self.code_to_asset_id, current_date)
+            book_missed_dividends(dividends, state, self.code_to_asset_id, current_date, dividend_book)
+            apply_due_dividends(dividends, state, self.code_to_asset_id, current_date)
 
             bars = data.bars_on(current_date)
             context = StrategyContext(current_date, self.assets, bars, state, data, params, runtime)
@@ -161,7 +165,7 @@ class SimPortfolio:
 
             record_dividend_holdings(state, current_date, dividend_book)
 
-            prices = {asset_id: bar.close for asset_id, bar in bars.items()}
+            prices = state.validated_close_marks(bars)
             total_value = state.total_value(prices)
             nav_rows.append(
                 {

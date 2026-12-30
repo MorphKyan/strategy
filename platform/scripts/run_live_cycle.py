@@ -51,6 +51,7 @@ reconcile/plan 单独使用时，跑之前先同步行情（sync_all_market_data
 """
 
 import argparse
+import json
 import os
 import subprocess
 import sys
@@ -76,12 +77,12 @@ DIVIDEND_SYNC_TIMEOUT_SECONDS = 60
 
 
 def sync_dividends(config_path: Path, data_dir: Path) -> str | None:
-    """估值前更新组合标的的分红表；失败只返回提示文字，绝不阻断日报与下单票。
+    """行情更新后检查分红和拆分；普通网络故障给出警告，明确的金额冲突阻止出票。
 
     用子进程是因为 AKShare 的请求没有超时，上游挂起时只能靠杀进程保住日报。
     """
     command = [sys.executable, str(ROOT / "scripts" / "fetch_etf_dividends.py"),
-               "--config", str(config_path), "--data-dir", str(data_dir), "--dividends-only"]
+               "--config", str(config_path), "--data-dir", str(data_dir)]
     try:
         done = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace",
                               env={**os.environ, "PYTHONIOENCODING": "utf-8"},
@@ -92,8 +93,10 @@ def sync_dividends(config_path: Path, data_dir: Path) -> str | None:
         print(done.stdout)
         if done.returncode == 0:
             return None
+        if done.returncode == 2:
+            raise ValueError(f"公司行为有未解决的数据冲突，不估值或出票：{done.stderr}")
         print(f"分红表更新失败，沿用本地分红表继续：\n{done.stderr}")
-    return "⚠️ 今日分红检查未成功，若恰逢 ETF 除息，总值可能暂时偏低；下次检查成功后自动补记。"
+    return "⚠️ 今日分红及拆分检查未成功；沿用已核实事件。若有新公告，本期净值和份额请与券商核对。"
 
 
 def notify_and_report(title: str, text: str, config: dict, portfolio: LivePortfolio | None = None) -> bool:
@@ -135,6 +138,7 @@ def main() -> int:
         help="当日外部申赎金额（申购为正、赎回为负）。份额按当日单位净值增发/注销，收益率不受资金出入污染。",
     )
 
+    sub.add_parser("audit-dividends", parents=[common], help="只读逐笔对比冻结股息、当前公布口径和登记日份额。")
     p_plan = sub.add_parser("plan", parents=[common], help="Generate next-day order ticket from current state.")
     p_plan.add_argument("--notify", action="store_true", help="Push the ticket via configured channels.")
 
@@ -165,6 +169,11 @@ def main() -> int:
     config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     portfolio_id = args.portfolio or f"live_{config_path.stem}"
     portfolio = LivePortfolio(portfolio_id, config, output_root=args.output_root)
+
+    if args.command == "audit-dividends":
+        checks = portfolio.audit_dividends(args.asof_date)
+        print(json.dumps(checks, ensure_ascii=False, indent=2))
+        return 2 if any(r["status"] != "matched" for r in checks) else 0
 
     if args.command == "reconcile":
         result = portfolio.reconcile(
@@ -205,7 +214,11 @@ def main() -> int:
 
     # cycle
     holdings = ROOT / args.holdings if args.holdings else None
-    dividend_warning = sync_dividends(config_path, portfolio.market_dir) if args.sync else None
+    dividend_warning = None
+
+    def refresh_actions():
+        nonlocal dividend_warning
+        dividend_warning = sync_dividends(config_path, portfolio.market_dir)
 
     def notifier(title: str, text: str) -> bool:
         if dividend_warning and title.startswith("组合日报 "):
@@ -217,6 +230,7 @@ def main() -> int:
         holdings_csv=holdings,
         cash=args.cash,
         do_sync=True if args.sync else None,
+        after_market_sync=refresh_actions if args.sync else None,
         notifier=notifier if args.notify else None,
         force=args.force,
         external_flow=args.external_flow,

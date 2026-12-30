@@ -145,7 +145,7 @@ class RiskParityExpectedShortfallFixedBudgetStrategy(RiskParityStrategy):
                 if asset_id not in signal_assets:
                     continue
                 signal = monthly_fast_slow_signal(
-                    price_frame[asset_id], context.date, self._signal_interest_rate, context.data.calendar
+                    price_frame[asset_id], context.date, self._signal_interest_rate
                 )
                 # During the 13-month signal warmup, retain this sleeve in cash.
                 weights[index] *= 0.0 if signal is None else {

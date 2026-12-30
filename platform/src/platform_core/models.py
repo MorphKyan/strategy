@@ -29,6 +29,7 @@ class Asset:
     exchange: str = "CN"
     lot_size: int = 100
     price_limit_pct: float | None = 0.10
+    price_tick: float | None = None
 
     def __post_init__(self) -> None:
         lot = float(self.lot_size)
@@ -37,6 +38,8 @@ class Asset:
         object.__setattr__(self, "lot_size", int(lot))
         if not self.asset_id or not self.code:
             raise ValueError("Asset requires a nonempty asset_id and code.")
+        if self.price_tick is not None and not (isfinite(self.price_tick) and self.price_tick > 0):
+            raise ValueError("Asset price_tick must be finite and positive, or None.")
         if self.price_limit_pct is not None and not (
             isfinite(self.price_limit_pct) and 0 <= self.price_limit_pct <= 1
         ):
@@ -51,10 +54,12 @@ class Bar:
     high: float
     low: float
     close: float
-    amount: float = 0.0
+    amount: float | None = None
     limit_up: float | None = None
     limit_down: float | None = None
     is_suspended: bool = False
+    valuation_only_reason: str | None = None
+    valuation_reference_close: float | None = None  # verified reference available before this session
 
 
 @dataclass
@@ -133,6 +138,13 @@ class PortfolioState:
         if asset_id not in self.positions:
             self.positions[asset_id] = Position(asset_id=asset_id)
         return self.positions[asset_id]
+
+    def validated_close_marks(self, bars: dict[str, Bar]) -> dict[str, float]:
+        """A stale cum-dividend quote cannot be added to a separate cash entitlement."""
+        for asset_id, bar in bars.items():
+            if bar.valuation_only_reason == "unverified_ex_price" and asset_id in self.positions and self.positions[asset_id].quantity:
+                raise ValueError(f"{bar.date} {asset_id}: 除息期间的旧价未经独立验证；不能与应收股息重复估值")
+        return {asset_id: bar.close for asset_id, bar in bars.items() if bar.valuation_only_reason != "unverified_ex_price"}
 
     def total_value(self, prices: dict[str, float]) -> float:
         value = self.cash

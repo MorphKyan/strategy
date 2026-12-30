@@ -6,6 +6,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from src.platform_core.exchange_calendar import month_complete_after_close
+
 
 RATE_SOURCES = ("treasury_3m", "shibor_1m")
 DEFAULT_RATE_DIR = Path(__file__).resolve().parents[2] / "data" / "interest_rates"
@@ -53,17 +55,14 @@ class SignalInterestRate:
 def monthly_fast_slow_signal(prices: pd.Series, decision, rate: SignalInterestRate, calendar=()):
     """12-month mean / last-month excess return; exclude unfinished months.
 
-    A known next trading day in a new month confirms month-end. At a truncated
-    calendar's final date, conservatively require the last weekday of the month.
+    Only the exchange schedule known as of the decision is used. The optional
+    legacy quotes calendar is accepted for compatibility but never inspected.
     """
     decision = pd.Timestamp(decision)
     prices = prices.copy()
     prices.index = pd.to_datetime(prices.index)
     prices = prices.loc[prices.index <= decision].dropna().sort_index()
-    following = next((pd.Timestamp(d) for d in calendar if pd.Timestamp(d) > decision), None)
-    complete = (following.to_period("M") != decision.to_period("M")) if following is not None else (
-        decision.normalize() >= (decision + pd.offsets.BMonthEnd(0)).normalize()
-    )
+    complete = month_complete_after_close(decision.date())
     last_month = decision.to_period("M") if complete else decision.to_period("M") - 1
     prices = prices.loc[prices.index.to_period("M") <= last_month]
     monthly = prices.groupby(prices.index.to_period("M")).last()

@@ -13,9 +13,11 @@ from tempfile import TemporaryDirectory
 from zoneinfo import ZoneInfo
 
 from src.platform_core.live import LivePortfolio
+from src.platform_core.live_ex_prices import require_ex_prices
+from src.platform_core.live_splits import advance_splits, booked_splits, closing_quantities
 from src.platform_core.live_email import load_daily_history
-from src.platform_core.live_publication import AccountConflict, FILES, digest, image, publish, read_view, revision
 from src.platform_core.valuation_prices import close_snapshot, decode_valuation_prices
+from src.platform_core.live_publication import AccountConflict, FILES, digest, image, publish, read_view, revision
 
 CENT = Decimal("0.01")
 
@@ -110,23 +112,23 @@ def stage_trade(portfolio, trade, base):
         ledger = list(reader)
         if any(row["date"] > last or None in row or None in row.values() for row in ledger):
             raise AccountConflict("存在未对齐或无效的流水")
-        held = {a: Decimal(0) for a in stage.assets}
-        for row in ledger:
-            if row["event"] in ("BUY", "SELL", "INTERNAL_TRANSFER_IN"):
-                held[stage.code_to_asset_id[row["code"]]] += Decimal(row["quantity"]) * (-1 if row["event"] == "SELL" else 1)
-        if any(quantity != Decimal(str(state.positions[a].quantity if a in state.positions else 0)) for a, quantity in held.items()):
+        held = closing_quantities(ledger, booked_splits(state.live_accounting), through=last)
+        if any(held.get(code, 0) != Decimal(str(state.positions[a].quantity if a in state.positions else 0))
+               for code, a in stage.code_to_asset_id.items()):
             raise AccountConflict("持仓状态与成交流水不一致")
+        market = stage._load_data(day)
+        advance_splits(stage.config, market, stage.code_to_asset_id, state, day, rows,
+                       stage.portfolio_dir / "execution_ledger.csv")
         booked = decode_valuation_prices(last_nav.get("valuation_prices"), stage.code_to_asset_id) if trade.day == last else None
         if booked is not None:
             valuation_prices = booked
             prices = {stage.code_to_asset_id[code]: price for code, price in booked.items()}
         else:
-            data = stage._load_data(day)
-            bars = data.bars_on(day)
+            bars = market.bars_on(day)
             if set(bars) != set(stage.assets):
                 raise AccountConflict("缺少成交日完整收盘行情，不允许用成交价代替")
             prices = {a: bar.close for a, bar in bars.items()}
-            valuation_prices = close_snapshot(data, day, prices, stage.code_to_asset_id)
+            valuation_prices = close_snapshot(market, day, prices, stage.code_to_asset_id)
         asset_id = stage.code_to_asset_id[trade.code]
         pos = state.position(asset_id)
         old_qty = Decimal(str(pos.quantity))
@@ -139,6 +141,8 @@ def stage_trade(portfolio, trade, base):
             pos.cost_basis = float((old_qty * Decimal(str(pos.cost_basis)) + gross + fee) / new_qty)
         if not new_qty:
             del state.positions[asset_id]
+        if booked is None:
+            require_ex_prices(state.positions, bars, day)
         state.live_accounting.setdefault("holdings", {})[trade.day] = {
             a: p.quantity for a, p in state.positions.items()}
         stage._apply_dividends(state, day)

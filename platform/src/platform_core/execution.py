@@ -122,7 +122,8 @@ class ExecutionEngine:
         skipped_orders: list[Order] | None = None,
     ) -> tuple[list[Order], list[Trade]]:
         """Apply the listed weights. Liquidation is a target weight of zero."""
-        prices = {asset_id: self._price_for_bar(bar) for asset_id, bar in bars.items()}
+        prices = {asset_id: mark for asset_id, bar in bars.items()
+                  if (mark := self._price_for_bar(bar)) is not None}
         state_value = state.total_value(prices)
         orders: list[Order] = []
         trades: list[Trade] = []
@@ -144,6 +145,23 @@ class ExecutionEngine:
         trade_plan: list[tuple[str, float, float]] = []
         for asset_id, target_weight in effective_weights.items():
             if asset_id not in bars:
+                continue
+            if asset_id not in prices:
+                # No execution-time quote/reference. total_value already refused
+                # any held instrument without a mark. Do not size even a rejected
+                # buy using a closing print that was not available at the open.
+                if target_weight > 0:
+                    bar = bars[asset_id]
+                    reason = "suspended" if bar.is_suspended else bar.valuation_only_reason
+                    intent = state.pending_intents.get(asset_id)
+                    signal = (intent.signal_date or intent.created_date) if intent else current_date
+                    orders.append(Order(order_id=f"O{next(self._order_ids):08d}", date=current_date,
+                                        asset_id=asset_id, side="BUY", quantity=0.0, price=0.0,
+                                        target_weight=target_weight, signal_date=signal,
+                                        status="REJECTED", reason=reason))
+                    self._handle_unfilled(state, asset_id, target_weight, current_date, reason, signal)
+                else:
+                    state.pending_intents.pop(asset_id, None)
                 continue
             price = prices[asset_id]
             position = state.position(asset_id)
@@ -276,12 +294,24 @@ class ExecutionEngine:
 
         return orders, trades
 
-    def _price_for_bar(self, bar: Bar) -> float:
-        field = self.config.price_field
-        price = float(bar.close if bar.is_suspended else getattr(bar, field))
-        if not isfinite(price) or price <= 0:
-            raise ValueError(f"Invalid execution price for {bar.asset_id} on {bar.date}: {price}")
-        return price
+    def _price_for_bar(self, bar: Bar) -> float | None:
+        if bar.valuation_only_reason == "unverified_ex_price":
+            return None
+        reference = bar.valuation_reference_close
+        if (self.config.price_field == "open" and (bar.is_suspended or bar.valuation_only_reason == "zero_volume")
+                and reference is not None and isfinite(reference) and reference > 0):
+            # No actual opening trade: a stale published OPEN cannot override an
+            # independently established session/official ex-dividend reference.
+            return float(reference)
+        price = float(getattr(bar, self.config.price_field))
+        if isfinite(price) and price > 0:
+            return price
+        if bar.is_suspended or bar.valuation_only_reason:
+            # A close observed this evening is not an opening mark. Only an
+            # independently available session reference may stand in for it.
+            ref = bar.valuation_reference_close
+            return float(ref) if ref is not None and isfinite(ref) and ref > 0 else None
+        raise ValueError(f"Invalid execution price for {bar.asset_id} on {bar.date}: {price}")
 
     def _execution_price(
         self,
@@ -393,9 +423,15 @@ class ExecutionEngine:
     def _validate_order(order: Order, bar: Bar, valuation_price: float) -> str | None:
         if bar.is_suspended:
             return "suspended"
-        if order.side == "BUY" and bar.limit_up is not None and valuation_price >= bar.limit_up * (1 - 1e-9):
+        if bar.valuation_only_reason:
+            return bar.valuation_only_reason
+        # A price outside either legal bound is inconsistent data, not a limit queue.
+        if ((bar.limit_up is not None and valuation_price > bar.limit_up)
+                or (bar.limit_down is not None and valuation_price < bar.limit_down)):
+            return "price_outside_limit_band"
+        if order.side == "BUY" and bar.limit_up is not None and valuation_price == bar.limit_up:
             return "limit_up"
-        if order.side == "SELL" and bar.limit_down is not None and valuation_price <= bar.limit_down * (1 + 1e-9):
+        if order.side == "SELL" and bar.limit_down is not None and valuation_price == bar.limit_down:
             return "limit_down"
         return None
 

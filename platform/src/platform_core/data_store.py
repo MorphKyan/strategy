@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import hashlib
 import os
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from io import StringIO
+from io import BytesIO, StringIO
 from math import isfinite
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -11,13 +12,15 @@ from typing import Any
 
 import pandas as pd
 
+from src.platform_core.bar_contract import (LIQUIDITY_ALIASES, PRICE_ALIASES, check_ohlc, numeric_field,
+                                            raw_etf_frame, validate_cached_identity)
 from src.platform_core.data_sources import FinshareDataSource
 from src.platform_core.models import Asset
-from src.platform_core.storage import write_json
+from src.platform_core.storage import archive_bytes, write_json
 
 
 MARKET_COLUMNS = ["trade_date", "open", "high", "low", "close", "volume", "amount", "adjust_factor", "source", "updated_at"]
-CLOSE_COLUMNS = ["close", "close_price", "close_price_adjusted", "nav", "acc_nav"]
+CLOSE_COLUMNS = list(PRICE_ALIASES["close"])
 
 # 主备数据源之间 volume/amount 常有小数级噪音（如 10171325.0 vs 10171324.85，
 # 手/份换算差异），价格列一致时按容差视为同一行，避免换源日反复 churn。
@@ -65,7 +68,8 @@ def _rows_equivalent(new_row: dict, old_row: dict, columns: list[str]) -> bool:
     return True
 
 
-def write_csv_stable(path: Path, frame: pd.DataFrame, key_column: str | None = None) -> bool:
+def write_csv_stable(path: Path, frame: pd.DataFrame, key_column: str | None = None, *,
+                     inline_input_sha256: str | None = None) -> bool:
     """内容感知 CSV 写盘：diff 只反映真实数据变化。返回是否写盘。
 
     - key_column 给定且新旧行等价（价格列严格相等、volume/amount 在容差内）时，
@@ -106,6 +110,10 @@ def write_csv_stable(path: Path, frame: pd.DataFrame, key_column: str | None = N
     text = buffer.getvalue()  # 统一 LF 的规范形
 
     newline_style = os.linesep
+    if inline_input_sha256 is not None:
+        prior = path.read_bytes()
+        if hashlib.sha256(prior).hexdigest() != inline_input_sha256:
+            raise ValueError(f"Protected inline factor history changed during sync: {path}")
     if path.exists():
         try:
             raw = path.read_bytes()
@@ -116,6 +124,8 @@ def write_csv_stable(path: Path, frame: pd.DataFrame, key_column: str | None = N
         except (OSError, UnicodeDecodeError):
             pass
     output = text if newline_style == "\n" else text.replace("\n", "\r\n")
+    if inline_input_sha256 is not None:
+        archive_bytes(path.parent / "market_versions" / path.stem / f"{inline_input_sha256}.csv", prior)
     temporary = None
     try:
         with NamedTemporaryFile("w", encoding="utf-8", newline="", dir=path.parent,
@@ -129,30 +139,100 @@ def write_csv_stable(path: Path, frame: pd.DataFrame, key_column: str | None = N
     return True
 
 
-def merge_observations(path: Path, fetched: pd.DataFrame, date_column: str = "trade_date") -> pd.DataFrame:
+_INLINE_FACTORS = ("hfq_factor", "adjust_factor", "qfq_factor")
+
+
+def _preserve_inline_factors(path: Path, old: pd.DataFrame, incoming: pd.DataFrame) -> bool:
+    """A raw bar request carries no independent corporate-action factor evidence."""
+    columns = [key for key in _INLINE_FACTORS if key in old]
+    evidence = [key for key in old if key in {"factor_source", "factor_method", "factor_updated_at"}
+                or any(key.startswith(f"{name}_") for name in _INLINE_FACTORS)]
+    nonneutral = [key for key in columns
+                  if numeric_field(old, (key,), positive=True).dropna().ne(1).any()]
+    declared = bool(evidence and old[evidence].notna().any().any())
+    if not nonneutral and not declared:
+        return False
+    if not columns:
+        raise ValueError(f"{path.stem}: inline factor source without observations; original preserved")
+    if not incoming["trade_date"].isin(old["trade_date"]).all():
+        raise ValueError(f"{path.stem}: raw bars would extend independent inline factor history without "
+                         "verified factors for the new dates; import a complete independent series first")
+    # Fail on pre-existing holes or conflicting independent aliases rather than
+    # letting replacement rows erase them before the read-side validation can see them.
+    checked = {key: numeric_field(old, (key,), positive=True, required=True)
+               for key in (nonneutral or columns)}
+    chosen = next(iter(checked.values()))
+    for other in checked.values():
+        if ((chosen - other).abs() > 1e-10 * chosen.abs()).any():
+            raise ValueError(f"{path.stem}: conflicting inline factor columns; original preserved")
+    by_day = old.set_index("trade_date")
+    reference = incoming["trade_date"].map(pd.Series(chosen.to_numpy(), index=old["trade_date"]))
+    for key in _INLINE_FACTORS:
+        if key not in incoming:
+            continue
+        candidate = numeric_field(incoming, (key,), positive=True)
+        if candidate.dropna().ne(1).any() and (candidate.isna().any()
+                or ((candidate - reference).abs() > 1e-10 * reference.abs()).any()):
+            raise ValueError(f"{path.stem}: raw observation conflicts with independent inline factor")
+    for key in [*columns, *evidence]:
+        incoming[key] = incoming["trade_date"].map(by_day[key])
+    if "factor_source" not in old:
+        # A raw quote's new provider did not supply this independently preserved factor.
+        # Keep explicit per-series sources if present; do not invent a provider for a legacy series.
+        source_col = next((f"{key}_source" for key in (nonneutral or columns)
+                           if f"{key}_source" in old), None)
+        old["factor_source"] = old[source_col] if source_col else "legacy:inline-unattributed"
+        incoming["factor_source"] = incoming["trade_date"].map(old.set_index("trade_date")["factor_source"])
+    return True
+
+
+def merge_observations(path: Path, fetched: pd.DataFrame, date_column: str = "trade_date", *, asset: Asset | None = None) -> pd.DataFrame:
     """仅更新响应实际包含的日期，保留短窗和临时缺行之外的本地历史。"""
     if fetched.empty:
         raise ValueError("No fetched observations; existing history was preserved.")
-    frames = [pd.read_csv(path), fetched.copy()] if path.exists() else [fetched.copy()]
+    frames = [fetched.copy()]
+    if path.exists():
+        original = path.read_bytes()
+        existing = pd.read_csv(BytesIO(original), dtype={"code": str, "symbol": str, "fs_code": str, "security_code": str})
+        if asset is not None:
+            validate_cached_identity(existing, asset)
+            # Old HistoricalData files use *_price; concat of mismatched schemas
+            # would leave blank canonical closes throughout the retained history.
+            for key, aliases in {**PRICE_ALIASES, **LIQUIDITY_ALIASES}.items():
+                if any(name in existing for name in aliases):
+                    existing[key] = numeric_field(existing, aliases, positive=key in PRICE_ALIASES)
+                    existing = existing.drop(columns=[n for n in aliases if n != key and n in existing])
+            if "source" not in existing and "data_source" in existing:
+                existing["source"] = existing["data_source"]
+        frames.insert(0, existing)
     for frame in frames:
         dates = pd.to_datetime(frame[date_column], errors="raise")
         if dates.isna().any() or dates.duplicated().any():
             raise ValueError(f"Missing or duplicate {date_column}; existing history was preserved.")
         frame[date_column] = dates.dt.strftime("%Y-%m-%d")
-    if len(frames) == 2 and date_column == "trade_date":
+    if len(frames) == 2 and asset is not None:
         existing, incoming = frames
-        if "amount" in existing and {"amount", "source"}.issubset(incoming.columns):
-            # Tencent's raw daily series has volume but no reliable amount.
-            # Keep a known amount from the same security and trade date;
-            # a new day without an observed amount remains missing.
-            missing = incoming["source"].eq("finshare:tencent:raw") & incoming["amount"].isna()
-            old_amounts = pd.to_numeric(existing["amount"], errors="coerce")
-            old_amounts = old_amounts.where(old_amounts.notna() & old_amounts.ge(0) & old_amounts.map(isfinite))
-            by_date = pd.Series(old_amounts.to_numpy(), index=existing[date_column])
-            incoming.loc[missing, "amount"] = incoming.loc[missing, date_column].map(by_date)
-    return (pd.concat(frames, ignore_index=True)
-            .drop_duplicates(date_column, keep="last")
-            .sort_values(date_column).reset_index(drop=True))
+        if "amount" in existing:
+            # Preserve an independent observation, including a true zero. Do
+            # not attribute the cached turnover to today's price provider.
+            old = existing.set_index(date_column)
+            known = incoming["amount"].isna() & incoming[date_column].isin(old.index[old["amount"].notna()])
+            days = incoming.loc[known, date_column]
+            incoming.loc[known, "amount"] = days.map(old["amount"])
+            lineage = old.get("amount_source", pd.Series(None, index=old.index, dtype=object))
+            lineage = lineage.fillna(old.get("source", pd.Series(None, index=old.index, dtype=object)))
+            incoming.loc[known, "amount_source"] = days.map(lineage.fillna("legacy:unattributed"))
+    protected = (len(frames) == 2 and date_column == "trade_date"
+                 and _preserve_inline_factors(path, frames[0], frames[1]))
+    merged = (pd.concat(frames, ignore_index=True).drop_duplicates(date_column, keep="last")
+              .sort_values(date_column).reset_index(drop=True))
+    if protected:
+        # Reconcile *after* updating the raw close: same-date ex-price corrections
+        # may invalidate the old independent factor. Never publish a broken pair.
+        from src.platform_core.hfq_factors import factor_values_for_read
+        factor_values_for_read(path.stem, path.parent, merged)
+        merged.attrs["inline_input_sha256"] = hashlib.sha256(original).hexdigest()
+    return merged
 
 
 
@@ -173,6 +253,7 @@ def assets_from_config(items: list[dict[str, Any]]) -> list[Asset]:
             asset_type=item.get("asset_type", "etf"),
             exchange=item.get("exchange", "CN"),
             lot_size=item.get("lot_size", 100 if item.get("asset_type", "etf") == "etf" else 1),
+            price_tick=item.get("price_tick"),
             price_limit_pct=item.get("price_limit_pct", 0.10 if item.get("asset_type", "etf") == "etf" else None),
         )
         for item in items
@@ -194,70 +275,38 @@ def _first_column(frame: pd.DataFrame, candidates: list[str]) -> str | None:
     return None
 
 
-def normalize_market_frame(raw: pd.DataFrame, source: str) -> tuple[pd.DataFrame, list[str]]:
-    notes: list[str] = []
+def normalize_market_frame(raw: pd.DataFrame, source: str, *, asset: Asset | None = None,
+                           start: str | None = None, end: str | None = None) -> tuple[pd.DataFrame, list[str]]:
     if raw.empty:
         return pd.DataFrame(columns=MARKET_COLUMNS), ["empty market frame"]
-
-    trade_date_col = _first_column(raw, ["trade_date", "date", "datetime", "日期"])
-    close_col = _first_column(raw, ["close", "close_price", "nav", "acc_nav", "收盘价", "收盘"])
-    if trade_date_col is None or close_col is None:
-        raise ValueError("Market data requires trade_date/date and close/close_price columns.")
-
-    factor_col = _first_column(raw, ["adjust_factor", "hfq_factor", "qfq_factor"])
-    factor = pd.to_numeric(raw[factor_col], errors="raise").fillna(1.0) if factor_col else 1.0
-    if factor_col is None:
-        notes.append("missing adjust_factor; using 1.0")
-
-    out = pd.DataFrame()
-    out["trade_date"] = pd.to_datetime(raw[trade_date_col]).dt.strftime("%Y-%m-%d")
-    close = pd.to_numeric(raw[close_col], errors="coerce")
-    for target, candidates in {
-        "open": ["open", "open_price", "开盘价", "开盘"],
-        "high": ["high", "high_price", "最高价", "最高"],
-        "low": ["low", "low_price", "最低价", "最低"],
-    }.items():
-        source_col = _first_column(raw, candidates)
-        if source_col is None:
-            out[target] = close
-            notes.append(f"missing {target}; filled with close")
-        else:
-            out[target] = pd.to_numeric(raw[source_col], errors="coerce")
-    out["close"] = close
-    tencent_raw = (raw["data_source"].eq("tencent:raw") if source == "finshare" and "data_source" in raw
-                   else pd.Series(False, index=raw.index))
-    for target, candidates in {"volume": ["volume", "vol", "成交量"], "amount": ["amount", "turnover", "成交额"]}.items():
-        source_col = _first_column(raw, candidates)
-        missing_amount = (tencent_raw & (raw[source_col].isna() if source_col else True)
-                          if target == "amount" else pd.Series(False, index=raw.index))
-        if source_col is None:
-            out[target] = 0.0
-            if not missing_amount.all():
-                notes.append(f"missing {target}; filled with 0")
-        else:
-            out[target] = pd.to_numeric(raw[source_col], errors="coerce").fillna(0.0)
-        if missing_amount.any():
-            out.loc[missing_amount, target] = float("nan")
-            notes.append("Tencent raw amount unavailable; preserving existing amount where known")
-        observed = out.loc[~missing_amount, target]
-        if (observed < 0).any() or not observed.map(isfinite).all():
-            raise ValueError(f"Market {target} values must be finite and nonnegative; existing history was preserved.")
-    out["adjust_factor"] = factor
-    out["source"] = source
-    if source == "finshare" and "data_source" in raw:
-        # Preserve the actual provider of explicitly requested, verified raw
-        # bars in the persisted CSV; legacy/injected sources may omit it.
-        providers = raw["data_source"]
-        for provider in ("eastmoney:raw", "tencent:raw"):
-            out.loc[providers.eq(provider), "source"] = f"finshare:{provider}"
+    notes = []
+    if source == "finshare":
+        if asset is None or start is None or end is None:
+            raise ValueError("Finshare raw ingestion requires expected identity and date bounds")
+        out = raw_etf_frame(raw, asset, start, end)
+        if out["amount"].isna().any():
+            provider = "Tencent" if out["source"].iat[0] == "finshare:tencent:raw" else "Provider"
+            notes.append(f"{provider} raw amount unavailable; preserving existing amount where known")
+    else:
+        # Dedicated published-index/futures adapters; do not promote a NAV
+        # column to a close, reject duplicated rows and non-finite observations.
+        date_col = _first_column(raw, ["trade_date", "date", "datetime", "日期"])
+        if date_col is None:
+            raise ValueError("Market data requires trade_date")
+        dates = pd.to_datetime(raw[date_col].astype(str), errors="raise")
+        if dates.isna().any() or dates.dt.normalize().duplicated().any():
+            raise ValueError("Missing or duplicate market trade_date")
+        out = pd.DataFrame({"trade_date": dates.dt.strftime("%Y-%m-%d")})
+        for key, aliases in PRICE_ALIASES.items():
+            out[key] = numeric_field(raw, aliases, positive=True, required=key == "close")
+        check_ohlc(out)
+        for key, aliases in LIQUIDITY_ALIASES.items():
+            out[key] = numeric_field(raw, aliases)
+        out["adjust_factor"] = (numeric_field(raw, ("adjust_factor",), required=True, positive=True)
+                                if "adjust_factor" in raw else 1.0)
+        out["source"] = source
     out["updated_at"] = datetime.now().isoformat(timespec="seconds")
-    out = out[MARKET_COLUMNS].dropna(subset=["trade_date", "close"]).drop_duplicates(subset=["trade_date"], keep="last").sort_values("trade_date")
-
-    for column in ("close", "adjust_factor"):
-        if (out[column] <= 0).any() or not out[column].map(isfinite).all():
-            raise ValueError(f"Market {column} values must be finite and positive; existing history was preserved.")
-    return out, notes
-
+    return out[[*MARKET_COLUMNS, *(c for c in out if c not in MARKET_COLUMNS)]].sort_values("trade_date"), notes
 
 
 class MarketDataStore:
@@ -279,13 +328,13 @@ class MarketDataStore:
                 fetch_start = start or "1990-01-01"
                 fetch_end = end or date.today().isoformat()
                 raw = self.source.fetch_bars(self._finshare_code(asset), start=fetch_start, end=fetch_end, adjust=None)
-                normalized, notes = normalize_market_frame(raw, "finshare")
+                normalized, notes = normalize_market_frame(raw, "finshare", asset=asset, start=fetch_start, end=fetch_end)
                 if normalized.empty:
                     raise RuntimeError(
                         f"Market data provider returned no valid rows for {asset.asset_id} "
                         f"between {fetch_start} and {fetch_end}; existing file was preserved."
                     )
-                frame = merge_observations(path, normalized)
+                frame = merge_observations(path, normalized, asset=asset)
                 preserved = len(frame) - len(normalized)
                 if preserved:
                     report.notes.append(
@@ -298,9 +347,12 @@ class MarketDataStore:
                     hint = ("Regenerate the synthetic snapshot." if is_synthetic
                             else "Run sync with --fetch or import CSV first.")
                     raise FileNotFoundError(f"Market data missing for {asset.asset_id}: {path}. {hint}")
-                frame = pd.read_csv(path)
+                frame = pd.read_csv(path, dtype={"code": str, "symbol": str, "fs_code": str, "security_code": str})
                 if fetch:
                     report.notes.append(f"{asset.asset_id}: synthetic asset preserved; provider fetch skipped")
+            unverified = validate_cached_identity(frame, asset)
+            if unverified:
+                report.notes.append(f"{asset.asset_id}: {unverified} legacy rows with unverified code/exchange.")
             missing = [column for column in MARKET_COLUMNS if column not in frame.columns]
             if missing:
                 report.notes.append(f"{asset.asset_id}: missing market columns {missing}")
@@ -310,14 +362,15 @@ class MarketDataStore:
             dates = pd.to_datetime(frame["trade_date"], errors="coerce").dt.normalize()
             if dates.isna().any() or dates.duplicated().any():
                 raise ValueError(f"{asset.asset_id}: missing or duplicate trade_date rows")
-            close = pd.to_numeric(frame[close_col], errors="coerce")
+            close = numeric_field(frame, PRICE_ALIASES["close"], positive=True)
             if (close <= 0).any() or not close.dropna().map(isfinite).all():
                 raise ValueError(f"{asset.asset_id}: close values must be finite and positive")
             valid_dates = dates.loc[close.notna()].dropna()
             latest[asset.asset_id] = valid_dates.max().date() if not valid_dates.empty else None
         validate_market_dates(latest, date.today())
         for asset_id, path, frame in pending_writes:
-            if not write_csv_stable(path, frame, key_column="trade_date"):
+            if not write_csv_stable(path, frame, key_column="trade_date",
+                                    inline_input_sha256=frame.attrs.get("inline_input_sha256")):
                 report.notes.append(f"{asset_id}: data unchanged; file untouched")
         write_json(self.store_dir / "data_manifest.json", report.to_dict())
         return report

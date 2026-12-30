@@ -22,6 +22,9 @@ def _run_cycle(monkeypatch, tmp_path, runner, *flags):
             pass
 
         def cycle(self, notifier, **kwargs):
+            if kwargs.get("do_sync"):
+                order.append("market")
+                kwargs["after_market_sync"]()
             order.append("cycle")
             if notifier:
                 notifier("组合日报 2024-01-31 · 100元", "日报正文")
@@ -30,7 +33,7 @@ def _run_cycle(monkeypatch, tmp_path, runner, *flags):
 
     def fake_run(command, **kwargs):
         order.append("dividends")
-        assert "--dividends-only" in command and kwargs["timeout"] == cli.DIVIDEND_SYNC_TIMEOUT_SECONDS
+        assert "--dividends-only" not in command and kwargs["timeout"] == cli.DIVIDEND_SYNC_TIMEOUT_SECONDS
         return runner(command, **kwargs)
 
     monkeypatch.setattr(cli, "LivePortfolio", FakePortfolio)
@@ -55,18 +58,26 @@ def _hung(command, **kwargs):
 
 def test_dividends_are_checked_before_valuation(monkeypatch, tmp_path):
     order, sent = _run_cycle(monkeypatch, tmp_path, _ok, "--sync", "--notify")
-    assert order == ["dividends", "cycle"]
+    assert order == ["market", "dividends", "cycle"]
     assert sent == ["日报正文", "订单"]
 
 
 @pytest.mark.parametrize("runner", [_failed, _hung])
 def test_failed_or_hung_check_still_sends_digest_with_leading_warning(monkeypatch, tmp_path, runner):
     order, sent = _run_cycle(monkeypatch, tmp_path, runner, "--sync", "--notify")
-    assert order == ["dividends", "cycle"]
-    assert sent[0].startswith("⚠️ 今日分红检查未成功") and sent[0].endswith("日报正文")
+    assert order == ["market", "dividends", "cycle"]
+    assert sent[0].startswith("⚠️ 今日分红及拆分检查未成功") and sent[0].endswith("日报正文")
     assert sent[1] == "订单"
 
 
 def test_no_dividend_request_without_sync(monkeypatch, tmp_path):
     order, _ = _run_cycle(monkeypatch, tmp_path, _ok)
     assert order == ["cycle"]
+
+
+
+def test_contradictory_actions_do_not_emit_valuation_or_order(monkeypatch, tmp_path):
+    def conflict(command, **kwargs):
+        return SimpleNamespace(returncode=2, stdout="", stderr="历史拆分比例冲突")
+    with pytest.raises(ValueError, match="不估值或出票"):
+        _run_cycle(monkeypatch, tmp_path, conflict, "--sync", "--notify")

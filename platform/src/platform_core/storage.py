@@ -14,6 +14,24 @@ from typing import Any
 from src.platform_core.models import PortfolioState
 
 
+def archive_bytes(path: Path, raw: bytes) -> None:
+    """Publish immutable, content-addressed versions without exposing partial files."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        if path.read_bytes() != raw:
+            raise ValueError(f"Archive content disagrees with its digest: {path}")
+        return
+    temp = None
+    try:
+        with NamedTemporaryFile("wb", dir=path.parent, delete=False) as handle:
+            temp = Path(handle.name)
+            handle.write(raw)
+        temp.replace(path)
+    finally:
+        if temp:
+            temp.unlink(missing_ok=True)
+
+
 def write_json(path: str | Path, payload: dict[str, Any]) -> None:
     """先完整写入临时文件，再替换快照；序列化失败时保留原文件。"""
     path = Path(path)

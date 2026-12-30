@@ -33,10 +33,14 @@ import pandas as pd
 
 logger = logging.getLogger(__name__)
 
+from src.platform_core.price_limits import event_paths
 from src.platform_core.data import LocalCsvBarData
 from src.platform_core.data_store import MarketDataStore, assets_from_config, write_csv_stable
-from src.platform_core.live_publication import serialized
+from src.platform_core.live_publication import read_view, serialized
+from src.platform_core.live_ex_prices import require_ex_prices, verified_same_day
+from src.platform_core.live_dividend_audit import audit_book, csv_rows, source_path
 from src.platform_core.live_dividends import apply_dividends, expected_income
+from src.platform_core.live_splits import advance_splits, booked_splits
 from src.platform_core.execution import ExecutionConfig, ExecutionEngine
 from src.platform_core.models import (
     Order,
@@ -141,7 +145,8 @@ class LivePortfolio:
         """真值重置：用真实持仓+现金构造全新组合状态覆盖写入。
 
         holdings_csv 契约（表头必需）：code,quantity[,cost_basis]
-        cost_basis 缺省时用 asof 日收盘价近似（影响已实现/浮动盈亏拆分与展示，
+        涉及已入账拆分时，未提供成本只可沿用已核对且股数不变的旧成本；
+        其他持仓 cost_basis 缺省时用 asof 日收盘价近似（影响已实现/浮动盈亏拆分与展示，
         不影响策略；拆分要准确请抄券商 App 的真实成本价）。
 
         external_flow：当日外部资金流（申购为正、赎回为负）。份额化核算的
@@ -162,6 +167,10 @@ class LivePortfolio:
         bars = data.bars_on(asof)
         prices = {asset_id: bar.close for asset_id, bar in bars.items()}
 
+        if previous is not None:
+            advance_splits(self.config, data, self.code_to_asset_id, previous, asof, rows,
+                           self.portfolio_dir / "execution_ledger.csv", broker_snapshot=True)
+        split_assets = {e.asset_id for e in booked_splits(previous.live_accounting)} if previous else set()
         positions: dict[str, Position] = {}
         for code, quantity, cost_basis in holdings:
             asset_id = self.code_to_asset_id.get(code)
@@ -170,9 +179,17 @@ class LivePortfolio:
                 raise ValueError(f"holdings 中的代码 {code} 不在组合配置里（已知代码: {known}）")
             if quantity <= 0:
                 continue
+            # Broker shares are already post-split. Keep the proven converted basis unless
+            # a new broker basis is supplied; a changed quantity alone cannot explain its cost.
+            if cost_basis is None and asset_id in split_assets:
+                converted = previous.positions.get(asset_id)
+                if converted is None or converted.quantity != quantity:
+                    raise ValueError(f"{code} 拆分后持仓与预期不符，请提供券商实际单位成本以对账")
+                cost_basis = converted.cost_basis
             resolved_cost = cost_basis if cost_basis is not None else prices.get(asset_id, 0.0)
             positions[asset_id] = Position(asset_id=asset_id, quantity=quantity, cost_basis=resolved_cost)
 
+        require_ex_prices(positions, bars, asof)
         if previous is not None:
             # 登记与除息同日的标的，权益也必须使用当日对账后的收盘持仓。
             previous.live_accounting.setdefault("holdings", {})[date_str(asof)] = {
@@ -191,6 +208,8 @@ class LivePortfolio:
             last_date=asof,
         )
         # 用户提供的现金已经包含截至当日的实际到账，不叠加自动到账。
+        state.live_accounting.setdefault("split_baseline", date_str(asof))
+        state.live_accounting["splits_through"] = date_str(asof)
         state.live_accounting["cash_asof"] = date_str(asof)
         state.live_accounting.setdefault("holdings", {})[date_str(asof)] = {
             asset_id: pos.quantity for asset_id, pos in positions.items()
@@ -214,14 +233,20 @@ class LivePortfolio:
         asof = parse_date(asof_date)
         data = self._load_data(asof)
         plan_date = data.calendar[-1]
+        if plan_date < asof:
+            # Never turn an unpriced ex-date into a ticket stamped with its cum-dividend close.
+            require_ex_prices(state.positions, data.bars_on(asof), asof)
         if state.live_accounting.get("manual_frozen_plan") == date_str(plan_date):
             raise ValueError("补录前的当日建议已冻结，不重发或覆盖")
-        latest_state_date = self._latest_account_date(state, self._read_real_nav_rows())
+        rows = self._read_real_nav_rows()
+        latest_state_date = self._latest_account_date(state, rows)
         if date_str(plan_date) < latest_state_date:
             raise ValueError(f"不能使用当前账户状态生成历史下单票：{plan_date} < {latest_state_date}")
-        self._apply_dividends(state, plan_date)
-        data.extend_calendar()
+        advance_splits(self.config, data, self.code_to_asset_id, state, plan_date, rows,
+                       self.portfolio_dir / "execution_ledger.csv")
         bars = data.bars_on(plan_date)
+        require_ex_prices(state.positions, bars, plan_date)
+        self._apply_dividends(state, plan_date)
         prices = {asset_id: bar.close for asset_id, bar in bars.items()}
 
         strategy_cls = get_strategy_class(self.strategy_config["strategy_name"])
@@ -309,6 +334,7 @@ class LivePortfolio:
         notifier: Callable[[str, str], bool] | None = None,
         force: bool = False,
         external_flow: float = 0.0,
+        after_market_sync: Callable[[], None] | None = None,
     ) -> CycleResult:
         """一条命令跑完整环路：sync →（可选）reconcile → plan → 每日估值 →（可选）notify。
 
@@ -325,6 +351,9 @@ class LivePortfolio:
         asof = parse_date(asof_date)
         if do_sync or (do_sync is None and self.data_fetch):
             self._sync_data(asof)
+            if after_market_sync is not None:
+                # New split ratios are accepted only against the newly synced raw close.
+                after_market_sync()
 
         data = self._load_data(asof)
         if not force and asof not in data.calendar:
@@ -407,6 +436,16 @@ class LivePortfolio:
         prices: dict[str, float] = {}
         weights: dict[str, float] = {}
         asset_changes: dict[str, dict[str, float]] = {}
+        # A frozen, independently reproducible same-day price can still be read.
+        # Never replace it or book a distribution using a later stale/uncertain quote.
+        if not frozen:
+            data = self._load_data(asof)
+            bars = data.bars_on(asof)
+            if any(bar.valuation_only_reason == "unverified_ex_price" for bar in bars.values()):
+                if verified_same_day(state, current_row, self.code_to_asset_id):
+                    frozen = True
+                else:
+                    require_ex_prices(state.positions, bars, asof)
         # 历史估值只读取已保存的净值行。
         written = not frozen
         if frozen:
@@ -414,11 +453,11 @@ class LivePortfolio:
             positions_value = float(current_row["positions_value"])
             total_value = float(current_row["total_value"])
             expected_realized = expected_income(state, self.portfolio_dir / "execution_ledger.csv", asof)
-            logger.warning("已有晚于 %s 的账户或净值状态，返回已保存的历史估值。", date_str(asof))
+            logger.info("仅返回 %s 已保存的历史估值；不以当前持仓或未验证计价覆盖。", date_str(asof))
         else:
-            data = self._load_data(asof)
+            advance_splits(self.config, data, self.code_to_asset_id, state, asof, rows,
+                           self.portfolio_dir / "execution_ledger.csv")
             self._apply_dividends(state, asof)
-            bars = data.bars_on(asof)
             prices = {asset_id: bar.close for asset_id, bar in bars.items()}
             total_value = state.total_value(prices)
             positions_value = total_value - state.cash
@@ -429,10 +468,15 @@ class LivePortfolio:
             prev_bars = data.bars_on(max(earlier_days)) if earlier_days else {}
             for asset_id, position in state.positions.items():
                 bar, prev_bar = bars.get(asset_id), prev_bars.get(asset_id)
-                if bar is not None and prev_bar is not None and prev_bar.close > 0:
+                if (bar is not None and prev_bar is not None and prev_bar.close > 0
+                        and prev_bar.valuation_only_reason != "unverified_ex_price"):
+                    previous_close = prev_bar.close
+                    for event in booked_splits(state.live_accounting):
+                        if event.asset_id == asset_id and date_str(max(earlier_days)) < event.effective_date <= date_str(asof):
+                            previous_close /= float(event.factor)
                     asset_changes[asset_id] = {
-                        "pct": bar.close / prev_bar.close - 1.0,
-                        "pnl": position.quantity * (bar.close - prev_bar.close),
+                        "pct": bar.close / previous_close - 1.0,
+                        "pnl": position.quantity * (bar.close - previous_close),
                     }
 
             same_day_total = float(current_row["total_value"]) if current_row else None
@@ -504,6 +548,7 @@ class LivePortfolio:
             "realized_residual_alert": residual_alert,
             "realized_residual_tolerance": tolerance,
             "written": written,
+            "dividend_comparison": self._dividend_comparison(state, asof) if frozen else [],
         }
 
     def _render_daily_digest(self, valuation: dict[str, Any], plan_result: PlanResult) -> tuple[str, str]:
@@ -681,13 +726,19 @@ class LivePortfolio:
             data_dir=self.market_dir,
             assets=self.assets.values(),
             start_date=(self.config.get("backtest") or {}).get("start_date"),
+            price_action_paths=event_paths(self.config, live=True),
             end_date=date_str(end),
         )
         latest = {
             asset_id: frame.index[-1] if not frame.empty else None
             for asset_id, frame in data.frames.items()
         }
-        if not latest or None in latest.values() or len(set(latest.values())) != 1:
+        # The specific ex-price gate below decides by actual exposure. A suspended
+        # non-held asset with proven ex-date uncertainty must not block an otherwise
+        # complete account. Unexplained stale/missing market dates still stop the cycle.
+        anchor = max((day for day in latest.values() if day is not None), default=None)
+        if anchor is None or any(day is None or (day != anchor and not data.is_unverified_ex_mark(asset_id, anchor))
+                                 for asset_id, day in latest.items()):
             detail = ", ".join(f"{asset_id}={day}" for asset_id, day in latest.items())
             raise RuntimeError(f"行情未对齐，停止实盘处理；请同步所有标的后重试：{detail}")
         return data
@@ -727,12 +778,20 @@ class LivePortfolio:
         state.validate_assets(self.assets)
         return state
 
+    def audit_dividends(self, asof_date):
+        """Return matched, unmatched or contradicted frozen rights. Never contact a provider or write."""
+        with read_view(self.portfolio_dir):
+            state = self._load_state()
+            if state is None:
+                raise FileNotFoundError("缺少实盘账户检查点")
+            return self._dividend_comparison(state, parse_date(asof_date))
+
+    def _dividend_comparison(self, state, asof):
+        return audit_book(state.live_accounting, csv_rows(source_path(self.config, self.market_dir)),
+                          csv_rows(self.portfolio_dir / "execution_ledger.csv"), self.code_to_asset_id, date_str(asof))
+
     def _apply_dividends(self, state: PortfolioState, asof: date) -> None:
-        override = ((self.config.get("live") or {}).get("dividends_path")
-                    or (self.config.get("data") or {}).get("dividends_csv"))
-        path = Path(override) if override else self.market_dir / "platform_dividends.csv"
-        if override and not path.exists():
-            raise FileNotFoundError(f"Configured dividend file missing: {path}")
+        path = source_path(self.config, self.market_dir)
         apply_dividends(state, asof, path, self.code_to_asset_id,
                         self.portfolio_dir / "execution_ledger.csv")
 
@@ -752,6 +811,7 @@ class LivePortfolio:
             valuation_date,
             date_str(state.last_date) or "",
             state.live_accounting.get("processed_through") or "",
+            state.live_accounting.get("splits_through") or "",
             state.strategy_state.get("_live_strategy_runtime", {}).get("plan_date") or "",
         )
 
@@ -767,30 +827,8 @@ class LivePortfolio:
         组合值"对旧份额算单位净值，再按该净值增发/赎回份额——单位净值曲线
         对外部资金流保持连续。全部赎回期间保留最后单位净值，再次入金按该净值发份额。
         """
-        units = 0.0
-        unit_nav = 1.0
-        for row in rows:
-            total = float(row.get("total_value") or 0.0)
-            flow = float(row.get("external_flow") or 0.0)
-            if not isfinite(total) or not isfinite(flow):
-                raise ValueError(f"估值总额和申赎金额必须为有限数：{row['date']}")
-            pre_flow_value = total - flow
-            if units <= 0:
-                units = max(total, 0.0) / unit_nav
-            elif pre_flow_value <= 0:
-                units = max(total, 0.0)  # 新起点：整笔申购，unit_nav 从 1 重新出发
-                unit_nav = 1.0
-            else:
-                unit_nav = pre_flow_value / units
-                if flow and unit_nav > 0:
-                    units += flow / unit_nav
-            units = max(units, 0.0)
-            if units > 0:
-                unit_nav = total / units
-            row["external_flow"] = f"{flow:.2f}"
-            row["units"] = f"{units:.6f}"
-            # 8 位小数：unit_nav≈1 量级,6 位会引入 ~1e-6 的日收益率量化误差
-            row["unit_nav"] = f"{unit_nav:.8f}"
+        from .live_units import recompute_unit_chain
+        recompute_unit_chain(rows)
 
     def _save_valuation(
         self,
@@ -808,9 +846,15 @@ class LivePortfolio:
         cycle 的每日 mark-to-market 重估不得抹掉 reconcile 申报过的申赎。
         """
         day = date_str(asof)
+        if float(f"{total_value:.2f}") == 0 and (
+            abs(state.cash) > 1e-8 or any(p.quantity for p in state.positions.values())
+            or any(r["amount"] for r in state.dividend_receivables)
+        ):
+            raise ValueError(f"{day} 仍有证券、现金或应收，不能作为零份额空窗入账")
         same_day = next((row for row in reversed(rows) if row["date"] == day), None)
         if external_flow is None:
             external_flow = float((same_day or {}).get("external_flow") or 0.0)
+        closed = {row["date"]: row.copy() for row in rows if row["date"] < day}
         rows = [row for row in rows if row["date"] != day]
         rows.append(
             {
@@ -824,6 +868,8 @@ class LivePortfolio:
         )
         rows.sort(key=lambda row: row["date"])
         self._recompute_unit_chain(rows)
+        from .live_units import preserve_closed_unit_rows
+        preserve_closed_unit_rows(closed, rows)
         write_json(self.state_path, state.to_dict())
         write_csv_stable(self.real_nav_path, pd.DataFrame(rows))
         return rows

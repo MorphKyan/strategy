@@ -7,6 +7,8 @@ from datetime import date
 from math import isfinite
 from pathlib import Path
 
+from .live_splits import booked_splits
+from .live_dividend_audit import audit_book, registered_shares, require_clear
 from src.platform_core.models import PortfolioState, date_str, parse_date
 
 
@@ -29,11 +31,13 @@ def apply_dividends(state: PortfolioState, asof: date, path: Path,
     if ledger_path.exists():
         with ledger_path.open(encoding="utf-8-sig", newline="") as handle:
             ledger = list(csv.DictReader(handle))
+    require_clear(audit_book(book, rows, ledger, code_to_asset_id, today))
     # 旧账户的未关联应收可以认领一次；不同事件不能因金额相同而共用应收。
     unclaimed = Counter((r["asset_id"], date_str(r["payment_date"]), r["amount"])
                         for r in state.dividend_receivables)
     unclaimed.subtract((e["asset_id"], e["payment_date"], e["amount"])
                        for e in events.values() if not e["paid"] and e["amount"])
+    seen_source = set()
     for row in sorted(rows, key=lambda r: r["ex_date"]):
         code = row["code"].strip()
         asset_id = code_to_asset_id.get(code)
@@ -48,22 +52,20 @@ def apply_dividends(state: PortfolioState, asof: date, path: Path,
         if not record <= ex <= payment:
             raise ValueError(f"分红日期顺序错误: {code}")
         key = f"{code}:{record}:{ex}"
+        if key in seen_source:
+            raise ValueError(f"{key} 源表出现重复的登记/除息权益，拒绝重复记账")
+        seen_source.add(key)
         # 已由真实现金快照覆盖的到账（包括历史重建）不得重复记账。
         if key in events or payment <= book["cash_asof"] or ex > today:
             continue
         per_share = float(row["dividend_per_share"])
         if not isfinite(per_share) or per_share < 0:
             raise ValueError(f"每份股息必须为非负有限数: {code}")
-        snapshot = max((d for d in snapshots if d <= record), default=None)
-        trades = [r for r in ledger if r["code"] == code and r["date"] <= record
-                  and (snapshot is None or r["date"] > snapshot)
-                  and r["event"] in ("BUY", "SELL", "INTERNAL_TRANSFER_IN")]
-        if snapshot is None and not trades:
-            continue  # 缺少登记日持仓依据，不猜测权益。
-        quantity = snapshots[snapshot].get(asset_id, 0.0) if snapshot else 0.0
-        quantity += sum(float(r["quantity"]) * (-1 if r["event"] == "SELL" else 1) for r in trades)
-        if not isfinite(quantity) or quantity < 0:
-            raise ValueError(f"登记日持仓无效，请核对成交流水: {code}")
+        entitlement = registered_shares(book, ledger, code, asset_id, record)
+        if entitlement is None:
+            continue  # No record-date holding evidence.
+        quantity = float(entitlement)
+        book.setdefault("dividend_basis", {})[key] = str(row["dividend_per_share"])
         amount = round(quantity * per_share, 2)
         events[key] = {"asset_id": asset_id, "record_date": record,
                        "ex_date": ex, "payment_date": payment,
@@ -96,10 +98,16 @@ def expected_income(state: PortfolioState, ledger_path: Path, asof: date) -> flo
     if ledger_path.exists():
         quantities: dict[str, float] = {}
         costs: dict[str, float] = {}
+        splits = iter(booked_splits(state.live_accounting))
+        split = next(splits, None)
         with ledger_path.open(encoding="utf-8-sig", newline="") as handle:
             for row in sorted(csv.DictReader(handle), key=lambda r: r["date"]):
                 if row["date"] > date_str(asof):
                     continue
+                while split is not None and split.effective_date <= row["date"]:
+                    # Total cost is preserved; post-split sales consume more units at a lower basis.
+                    quantities[split.code] = quantities.get(split.code, 0.) * float(split.factor)
+                    split = next(splits, None)
                 code, event = row["code"], row["event"]
                 if event not in ("BUY", "SELL", "INTERNAL_TRANSFER_IN", "DIVIDEND_RECEIVABLE"):
                     continue

@@ -20,7 +20,7 @@ class _FakeSource:
     def fetch_bars(self, code, start=None, end=None, adjust=None):
         frame = self.frames[min(self.calls, len(self.frames) - 1)]
         self.calls += 1
-        return frame.copy()
+        return frame.assign(code=code, adjustment="none", data_source="eastmoney:raw")
 
 
 def _bars(rows: list[tuple[str, float]]) -> pd.DataFrame:
@@ -57,7 +57,7 @@ def test_sync_does_not_publish_assets_when_the_batch_is_misaligned(tmp_path, mon
     today = date.today()
     yesterday = (today - timedelta(days=1)).isoformat()
     before = f"trade_date,close\n{yesterday},4.8\n"
-    other = Asset("B", "B", "B")
+    other = Asset("B", "510310", "B", exchange="SH")
     for code in [ASSET.code, other.code]:
         (tmp_path / f"{code}.csv").write_text(before, encoding="utf-8")
     source = _FakeSource([_bars([(today.isoformat(), 4.9)]), _bars([(yesterday, 5.1)])])

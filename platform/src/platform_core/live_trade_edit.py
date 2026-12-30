@@ -14,6 +14,8 @@ from .live_publication import AccountConflict, digest, image, revision
 from .live_dividends import apply_dividends
 from .models import PortfolioState
 from .valuation_prices import decode_valuation_prices
+from .live_ex_prices import require_ex_prices
+from .live_splits import closing_quantities, convert_position, history_splits
 
 
 def ledger(data):
@@ -57,7 +59,7 @@ def snapshot_dividend_feed(stage, first_affected):
     return snapshot
 
 
-def dividend_sources(stage, path, rows, original, verify):
+def dividend_sources(stage, path, rows, original, verify, splits):
     feed=[]
     if path.exists():
         with path.open(encoding='utf-8-sig',newline='') as handle:
@@ -85,9 +87,7 @@ def dividend_sources(stage, path, rows, original, verify):
             reject(row['date'],f"{row['code']} 股息流水缺少唯一可核对的分红行情")
         j,f=matches[0]
         manual_ids.add(j)
-        q=sum((D(r['quantity'])*(-1 if r['event']=='SELL' else 1)
-               for r in rows if r['event'] in ('BUY','SELL','INTERNAL_TRANSFER_IN')
-               and r['code']==row['code'] and r['date']<=f['record_date']),D(0))
+        q=closing_quantities(rows,splits,through=f['record_date']).get(row['code'],D(0))
         amount=D(str(round(float(q)*float(f['dividend_per_share']),2)))
         if verify and amount!=D(row['gross_amount']):
             reject(row['date'],f"{row['code']} 分红金额与登记日持仓不一致")
@@ -109,7 +109,13 @@ def replay(stage, nav, rows, original, feed_path, *, verify):
         reject(start, '缺少可核对的期初资金记录')
     state = PortfolioState(cash=0, live_accounting={'cash_asof':start})
     by_day = defaultdict(list)
-    div_path, manual=dividend_sources(stage,feed_path,rows,original,verify)
+    market = stage._load_data(date.fromisoformat(end))
+    splits = history_splits(stage.config,market,stage.code_to_asset_id,original.live_accounting,start,end)
+    split_days = defaultdict(list)
+    for event in splits:
+        split_days[event.effective_date].append(event)
+    state.live_accounting['splits'] = original.live_accounting.get('splits', {}).copy()
+    div_path, manual=dividend_sources(stage,feed_path,rows,original,verify,splits)
     manual_events={}
     for i,row in enumerate(rows):
         if i in manual:
@@ -126,12 +132,13 @@ def replay(stage, nav, rows, original, feed_path, *, verify):
                 amount=float(amount),quantity=float(quantity),paid=source['payment_date']<=end)
         by_day[row['date']].append(row)
     nav_map = {r['date']:r for r in nav}
-    market = stage._load_data(date.fromisoformat(end))
     output, carry_flow, explicit_receivable = [], D(0), defaultdict(D)
-    for day in sorted(set(nav_map) | set(by_day)):
+    for day in sorted(set(nav_map) | set(by_day) | set(split_days)):
         if day > end:
             reject(day, '超出已估值区间')
         day_date = date.fromisoformat(day)
+        for event in split_days[day]:
+            convert_position(state,event)
         # Already recognized dividends due today can fund today's trades;
         # settlement itself is applied exactly once by apply_dividends below.
         available_payment=sum((D(str(x['amount'])) for x in state.dividend_receivables
@@ -178,6 +185,7 @@ def replay(stage, nav, rows, original, feed_path, *, verify):
             prices={stage.code_to_asset_id[code]:price for code,price in booked.items()}
         else:
             bars = market.bars_on(day_date)
+            require_ex_prices(state.positions,bars,day)
             if set(bars)!=set(stage.assets) or any(day_date not in frame.index for frame in market.frames.values()):
                 reject(day,'缺少完整收盘行情')
             prices={a:b.close for a,b in bars.items()}

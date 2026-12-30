@@ -44,14 +44,15 @@ def test_calendar_lookups_keep_strict_split_dates_and_suspended_gap_prices(tmp_p
     assert data.first_bar_date_after("A", date(2024, 2, 2)) is None
     assert not data.bars_on(date(2024, 1, 29))
     bar = data.bars_on(date(2024, 1, 31))["A"]
-    assert bar.is_suspended and bar.close == 10
-    assert data.is_month_end(date(2024, 1, 30))
+    assert not bar.is_suspended and bar.valuation_only_reason == "missing_market_bar" and bar.close == 10
+    assert not data.is_month_end(date(2024, 1, 30))  # a missing 1/31 quote cannot advance month-end
     assert not data.is_month_end(date(2024, 1, 31))
     assert not data.is_month_end(date(2024, 2, 3))
 
 
 def test_bounded_window_retains_previous_close_for_first_day_limits(tmp_path):
-    pd.DataFrame({"trade_date": ["2024-01-02", "2024-01-03"], "close": [10, 11], "volume": 100}).to_csv(
+    pd.DataFrame({"trade_date": ["2024-01-02", "2024-01-03"], "close": [10, 11], "open": [10, 11],
+                  "high": [10, 11], "low": [10, 11], "volume": 100}).to_csv(
         tmp_path / "A.csv", index=False)
     data = LocalCsvBarData(tmp_path, [Asset("A", "A", "A")], start_date="2024-01-03")
     bar = data.bars_on(date(2024, 1, 3))["A"]
@@ -69,9 +70,10 @@ def test_reused_market_snapshot_preserves_window_limits_and_isolates_calendar(tm
     first = snapshot.with_window("2024-01-31", "2024-01-31")
     second = snapshot.with_window("2024-01-31", "2024-01-31")
 
-    first.extend_calendar()
+    assert first.is_month_end(date(2024, 1, 31))
     first.frames["A"].loc[date(2024, 1, 31), "close"] = 99
-    assert first.calendar == [date(2024, 1, 31), date(2024, 2, 2)]
+    assert first.calendar == [date(2024, 1, 31)]
+    first.calendar.clear()
     assert second.calendar == [date(2024, 1, 31)]
     assert not second.bars_on(date(2024, 1, 30))
     bar = second.bars_on(date(2024, 1, 31))["A"]

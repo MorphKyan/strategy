@@ -14,6 +14,7 @@ from src.platform_core.corporate_actions import (
 from src.platform_core.data import LocalCsvBarData, load_backtest_market
 from src.platform_core.data_store import assets_from_config
 from src.platform_core.execution import ExecutionConfig, ExecutionEngine
+from src.platform_core.price_limits import event_paths
 from src.platform_core.metrics import compute_period_metrics
 from src.platform_core.models import Order, PortfolioState, Position, date_str
 from src.platform_core.runtime_config import PLATFORM_ROOT, apply_runtime_dates, market_data_dir
@@ -42,6 +43,7 @@ class PlatformBacktestEngine:
         if market is None:
             market = load_backtest_market(config)
         elif (list(market.assets.values()) != assets_from_config(config.get("assets", []))
+              or market.price_action_paths != event_paths(config)
               or market.data_dir.resolve() != market_data_dir(config).resolve()):
             raise ValueError("The market snapshot does not match the configured assets and quotes directory.")
         self.assets = market.assets
@@ -70,6 +72,7 @@ class PlatformBacktestEngine:
         self.code_to_asset_id = {asset.code: asset_id for asset_id, asset in self.assets.items()}
         self.dividends = load_corporate_actions(self.config, "dividends")
         self.splits = load_corporate_actions(self.config, "splits")
+        self.data.assert_event_version()
 
     def run(self) -> PlatformBacktestResult:
         state = self._initial_state()
@@ -93,7 +96,6 @@ class PlatformBacktestEngine:
         initial_equity = float(portfolio.get("initial_equity") or portfolio.get("initial_cash") or 1.0)
 
         processing_dates = self.data.calendar.copy()
-        self.data.extend_calendar()
         for current_date in processing_dates:
             # 1. Process Splits（在 split_date 后首个真实交易日生效，见 corporate_actions）
             apply_due_splits(self.splits, state, self.code_to_asset_id, current_date)
@@ -112,7 +114,7 @@ class PlatformBacktestEngine:
             skipped_order_rows.extend(order.to_row() for order in skipped_orders)
             trade_rows.extend(trade.to_row() for trade in trades)
 
-            prices = {asset_id: bar.close for asset_id, bar in bars.items()}
+            prices = state.validated_close_marks(bars)
             total_value = state.total_value(prices)
             nav_rows.append(
                 {
