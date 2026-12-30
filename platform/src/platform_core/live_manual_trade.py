@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 from src.platform_core.live import LivePortfolio
 from src.platform_core.live_email import load_daily_history
 from src.platform_core.live_publication import AccountConflict, FILES, digest, image, publish, read_view, revision
+from src.platform_core.valuation_prices import close_snapshot, decode_valuation_prices
 
 CENT = Decimal("0.01")
 
@@ -115,9 +116,17 @@ def stage_trade(portfolio, trade, base):
                 held[stage.code_to_asset_id[row["code"]]] += Decimal(row["quantity"]) * (-1 if row["event"] == "SELL" else 1)
         if any(quantity != Decimal(str(state.positions[a].quantity if a in state.positions else 0)) for a, quantity in held.items()):
             raise AccountConflict("持仓状态与成交流水不一致")
-        bars = stage._load_data(day).bars_on(day)
-        if set(bars) != set(stage.assets):
-            raise AccountConflict("缺少成交日完整收盘行情，不允许用成交价代替")
+        booked = decode_valuation_prices(last_nav.get("valuation_prices"), stage.code_to_asset_id) if trade.day == last else None
+        if booked is not None:
+            valuation_prices = booked
+            prices = {stage.code_to_asset_id[code]: price for code, price in booked.items()}
+        else:
+            data = stage._load_data(day)
+            bars = data.bars_on(day)
+            if set(bars) != set(stage.assets):
+                raise AccountConflict("缺少成交日完整收盘行情，不允许用成交价代替")
+            prices = {a: bar.close for a, bar in bars.items()}
+            valuation_prices = close_snapshot(data, day, prices, stage.code_to_asset_id)
         asset_id = stage.code_to_asset_id[trade.code]
         pos = state.position(asset_id)
         old_qty = Decimal(str(pos.quantity))
@@ -148,8 +157,8 @@ def stage_trade(portfolio, trade, base):
             if not base[path.name].endswith((b"\n", b"\r")):
                 handle.write(b"\n")
             handle.write(line.getvalue().encode("utf-8"))
-        total = state.total_value({a: bar.close for a, bar in bars.items()})
-        stage._save_valuation(state, day, total, rows)
+        total = state.total_value(prices)
+        stage._save_valuation(state, day, total, rows, valuation_prices=valuation_prices)
         load_daily_history(stage.config, stage.portfolio_dir, trade.day)
         return image(stage.portfolio_dir), {"revision": revision(base), "gross": str(gross),
             "fee": format(fee, ".2f"), "cash_delta": str(delta), "cash": format(cash, ".2f"),

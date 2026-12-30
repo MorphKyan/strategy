@@ -139,6 +139,17 @@ def merge_observations(path: Path, fetched: pd.DataFrame, date_column: str = "tr
         if dates.isna().any() or dates.duplicated().any():
             raise ValueError(f"Missing or duplicate {date_column}; existing history was preserved.")
         frame[date_column] = dates.dt.strftime("%Y-%m-%d")
+    if len(frames) == 2 and date_column == "trade_date":
+        existing, incoming = frames
+        if "amount" in existing and {"amount", "source"}.issubset(incoming.columns):
+            # Tencent's raw daily series has volume but no reliable amount.
+            # Keep a known amount from the same security and trade date;
+            # a new day without an observed amount remains missing.
+            missing = incoming["source"].eq("finshare:tencent:raw") & incoming["amount"].isna()
+            old_amounts = pd.to_numeric(existing["amount"], errors="coerce")
+            old_amounts = old_amounts.where(old_amounts.notna() & old_amounts.ge(0) & old_amounts.map(isfinite))
+            by_date = pd.Series(old_amounts.to_numpy(), index=existing[date_column])
+            incoming.loc[missing, "amount"] = incoming.loc[missing, date_column].map(by_date)
     return (pd.concat(frames, ignore_index=True)
             .drop_duplicates(date_column, keep="last")
             .sort_values(date_column).reset_index(drop=True))
@@ -213,17 +224,32 @@ def normalize_market_frame(raw: pd.DataFrame, source: str) -> tuple[pd.DataFrame
         else:
             out[target] = pd.to_numeric(raw[source_col], errors="coerce")
     out["close"] = close
+    tencent_raw = (raw["data_source"].eq("tencent:raw") if source == "finshare" and "data_source" in raw
+                   else pd.Series(False, index=raw.index))
     for target, candidates in {"volume": ["volume", "vol", "成交量"], "amount": ["amount", "turnover", "成交额"]}.items():
         source_col = _first_column(raw, candidates)
+        missing_amount = (tencent_raw & (raw[source_col].isna() if source_col else True)
+                          if target == "amount" else pd.Series(False, index=raw.index))
         if source_col is None:
             out[target] = 0.0
-            notes.append(f"missing {target}; filled with 0")
+            if not missing_amount.all():
+                notes.append(f"missing {target}; filled with 0")
         else:
             out[target] = pd.to_numeric(raw[source_col], errors="coerce").fillna(0.0)
-        if (out[target] < 0).any() or not out[target].map(isfinite).all():
+        if missing_amount.any():
+            out.loc[missing_amount, target] = float("nan")
+            notes.append("Tencent raw amount unavailable; preserving existing amount where known")
+        observed = out.loc[~missing_amount, target]
+        if (observed < 0).any() or not observed.map(isfinite).all():
             raise ValueError(f"Market {target} values must be finite and nonnegative; existing history was preserved.")
     out["adjust_factor"] = factor
     out["source"] = source
+    if source == "finshare" and "data_source" in raw:
+        # Preserve the actual provider of explicitly requested, verified raw
+        # bars in the persisted CSV; legacy/injected sources may omit it.
+        providers = raw["data_source"]
+        for provider in ("eastmoney:raw", "tencent:raw"):
+            out.loc[providers.eq(provider), "source"] = f"finshare:{provider}"
     out["updated_at"] = datetime.now().isoformat(timespec="seconds")
     out = out[MARKET_COLUMNS].dropna(subset=["trade_date", "close"]).drop_duplicates(subset=["trade_date"], keep="last").sort_values("trade_date")
 

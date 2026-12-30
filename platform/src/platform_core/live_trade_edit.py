@@ -13,6 +13,7 @@ from .live_email import load_daily_history
 from .live_publication import AccountConflict, digest, image, revision
 from .live_dividends import apply_dividends
 from .models import PortfolioState
+from .valuation_prices import decode_valuation_prices
 
 
 def ledger(data):
@@ -171,12 +172,17 @@ def replay(stage, nav, rows, original, feed_path, *, verify):
             if state.live_accounting['holdings'][day]!=expected:
                 reject(day,'原始流水无法复原已确认的收盘持仓快照')
         apply_dividends(state,day_date,div_path,stage.code_to_asset_id,stage.portfolio_dir/'execution_ledger.csv')
-        bars = market.bars_on(day_date)
-        if set(bars)!=set(stage.assets) or any(day_date not in frame.index for frame in market.frames.values()):
-            reject(day,'缺少完整收盘行情')
-        total = state.total_value({a:b.close for a,b in bars.items()})
-        total+=float(sum(explicit_receivable.values()))
         saved=nav_map[day]
+        booked=decode_valuation_prices(saved.get('valuation_prices'),stage.code_to_asset_id)
+        if booked is not None:
+            prices={stage.code_to_asset_id[code]:price for code,price in booked.items()}
+        else:
+            bars = market.bars_on(day_date)
+            if set(bars)!=set(stage.assets) or any(day_date not in frame.index for frame in market.frames.values()):
+                reject(day,'缺少完整收盘行情')
+            prices={a:b.close for a,b in bars.items()}
+        total = state.total_value(prices)
+        total+=float(sum(explicit_receivable.values()))
         # Existing reconcile baselines may label the first row's subscription zero.
         if day!=start and carry_flow!=D(saved['external_flow']):
             reject(day,'外部资金流与流水不一致')

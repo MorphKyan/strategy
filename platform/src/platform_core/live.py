@@ -50,6 +50,7 @@ from src.platform_core.strategy import StrategyContext
 from src.platform_core.strategy_registry import get_strategy_class, load_strategy_config
 from src.platform_core.runtime_config import market_data_dir
 from src.platform_core.storage import stable_hash, strategy_source, write_json
+from src.platform_core.valuation_prices import close_snapshot, snapshot_fields
 
 
 @dataclass
@@ -195,7 +196,10 @@ class LivePortfolio:
             asset_id: pos.quantity for asset_id, pos in positions.items()
         }
         total_value = state.total_value(prices)
-        self._save_valuation(state, asof, total_value, rows, external_flow=float(external_flow))
+        self._save_valuation(
+            state, asof, total_value, rows, external_flow=float(external_flow),
+            valuation_prices=close_snapshot(data, asof, prices, self.code_to_asset_id),
+        )
         return ReconcileResult(self.portfolio_id, asof, state.cash, total_value - state.cash, total_value, self.state_path)
 
     # ---------------------------------------------------------------- plan
@@ -373,7 +377,7 @@ class LivePortfolio:
 
         nav, *_ = load_daily_history(self.config, self.portfolio_dir, asof, fill_missing=True)
         for day in missing:
-            row = {"date": day}
+            row = {"date": day, **snapshot_fields(None, None)}
             for field in ("cash", "positions_value", "total_value", "external_flow", "units", "unit_nav"):
                 precision = 8 if field == "unit_nav" else 6 if field == "units" else 2
                 row[field] = f"{nav.loc[day, field]:.{precision}f}"
@@ -438,7 +442,10 @@ class LivePortfolio:
                     f"（{same_day_total:,.2f} → {total_value:,.2f}），已替换；若非当日数据修正请检查数据状态"
                 )
             expected_realized = expected_income(state, self.portfolio_dir / "execution_ledger.csv", asof)
-            rows = self._save_valuation(state, asof, total_value, rows)
+            rows = self._save_valuation(
+                state, asof, total_value, rows,
+                valuation_prices=close_snapshot(data, asof, prices, self.code_to_asset_id),
+            )
 
         earlier = [row for row in rows if row["date"] < date_str(asof)]
         previous_total = float(earlier[-1]["total_value"]) if earlier else None
@@ -792,6 +799,8 @@ class LivePortfolio:
         total_value: float,
         rows: list[dict[str, str]],
         external_flow: float | None = None,
+        *,
+        valuation_prices: dict[str, float] | None = None,
     ) -> list[dict[str, str]]:
         """追加/替换 asof 日估值行并重算份额链，返回写盘后的全表行。
 
@@ -799,9 +808,9 @@ class LivePortfolio:
         cycle 的每日 mark-to-market 重估不得抹掉 reconcile 申报过的申赎。
         """
         day = date_str(asof)
+        same_day = next((row for row in reversed(rows) if row["date"] == day), None)
         if external_flow is None:
-            same_day = next((row for row in reversed(rows) if row["date"] == day), {})
-            external_flow = float(same_day.get("external_flow") or 0.0)
+            external_flow = float((same_day or {}).get("external_flow") or 0.0)
         rows = [row for row in rows if row["date"] != day]
         rows.append(
             {
@@ -810,6 +819,7 @@ class LivePortfolio:
                 "positions_value": f"{total_value - state.cash:.2f}",
                 "total_value": f"{total_value:.2f}",
                 "external_flow": f"{external_flow:.2f}",
+                **snapshot_fields(same_day, valuation_prices),
             }
         )
         rows.sort(key=lambda row: row["date"])

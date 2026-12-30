@@ -3,7 +3,7 @@ PyYAML
 pytest
 matplotlib
 seaborn
-finshare
+finshare==2.1.0
 akshare
 fastapi==0.165.0
 uvicorn==0.54.0
